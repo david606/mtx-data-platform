@@ -49,6 +49,29 @@ public final class RuntimeEnvironment {
     }
 
     /**
+     * 早期回退只接受单独的 company 或 local。
+     * 空白、多个 Profile 和部署环境都不是回退条件。
+     */
+    public static boolean singleWorkstationProfile(String profileProperty) {
+        if (profileProperty == null || profileProperty.isBlank()) {
+            return false;
+        }
+        String[] parts = profileProperty.split(",");
+        String profile = null;
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (profile != null) {
+                return false;
+            }
+            profile = trimmed;
+        }
+        return PROFILE_COMPANY.equals(profile) || PROFILE_LOCAL.equals(profile);
+    }
+
+    /**
      * 本地回退许可
      * <pre>
      * 1. 仅当恰好一个 company 或 local，且没有 development、test、production 时允许。

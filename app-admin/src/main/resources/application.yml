@@ -3,8 +3,8 @@ spring:
     name: mtx-rdp-admin
   config:
     import:
-      - mtx-rdp-nacos:mtx-rdp-common.yaml?group=MTX_RDP&refreshEnabled=false
-      - mtx-rdp-nacos:mtx-rdp-admin.yaml?group=MTX_RDP&refreshEnabled=false
+      - optional:nacos:mtx-rdp-common.yaml?group=MTX_RDP&refreshEnabled=false
+      - optional:nacos:mtx-rdp-admin.yaml?group=MTX_RDP&refreshEnabled=false
   cloud:
     nacos:
       config:

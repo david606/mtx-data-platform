@@ -24,10 +24,8 @@ public final class DorisStreamLoadWriter {
     static {
         /*
          * 放开 Expect 请求头
-         * <pre>
          * 1. Doris FE 拒绝没有 Expect: 100-continue 的 Stream Load。
          * 2. JDK HttpClient 默认禁止该头，必须在客户端类初始化前放开。
-         * </pre>
          */
         String allowed = System.getProperty("jdk.httpclient.allowRestrictedHeaders", "");
         if (!allowed.toLowerCase().contains("expect")) {
@@ -43,18 +41,19 @@ public final class DorisStreamLoadWriter {
     private final Set<DorisBeEndpoint> allowedBackends;
 
     public DorisStreamLoadWriter(
-            String feHost, int feHttpPort, String username, String password, Set<DorisBeEndpoint> allowedBackends) {
+        String feHost, int feHttpPort, String username, String password, Set<DorisBeEndpoint> allowedBackends) {
         this(HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
-                feHost, feHttpPort, username, password, allowedBackends);
+            feHost, feHttpPort, username, password, allowedBackends);
     }
 
     DorisStreamLoadWriter(
-            HttpClient client,
-            String feHost,
-            int feHttpPort,
-            String username,
-            String password,
-            Set<DorisBeEndpoint> allowedBackends) {
+        HttpClient client,
+        String feHost,
+        int feHttpPort,
+        String username,
+        String password,
+        Set<DorisBeEndpoint> allowedBackends) {
+
         if (client == null) {
             throw new IllegalArgumentException("HTTP 客户端不能为空");
         }
@@ -68,6 +67,7 @@ public final class DorisStreamLoadWriter {
         if (allowedBackends == null || allowedBackends.isEmpty()) {
             throw new IllegalArgumentException("Doris BE 允许列表不能为空");
         }
+
         this.client = client;
         this.feHost = feHost;
         this.feHttpPort = feHttpPort;
@@ -139,14 +139,14 @@ public final class DorisStreamLoadWriter {
 
     private HttpResponse<byte[]> send(URI uri, String label, byte[] body) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", authorization())
-                .header("Expect", "100-continue")
-                .header("label", label)
-                .header("format", "json")
-                .header("strip_outer_array", "false")
-                .PUT(HttpRequest.BodyPublishers.ofByteArray(body))
-                .build();
+            .timeout(Duration.ofSeconds(30))
+            .header("Authorization", authorization())
+            .header("Expect", "100-continue")
+            .header("label", label)
+            .header("format", "json")
+            .header("strip_outer_array", "false")
+            .PUT(HttpRequest.BodyPublishers.ofByteArray(body))
+            .build();
         return client.send(request, HttpResponse.BodyHandlers.ofByteArray());
     }
 
@@ -156,9 +156,9 @@ public final class DorisStreamLoadWriter {
         long loaded = jsonLong(body, "NumberLoadedRows");
         long filtered = jsonLong(body, "NumberFilteredRows");
         boolean success = response.statusCode() == 200
-                && "Success".equals(status)
-                && loaded >= 1
-                && filtered == 0;
+            && "Success".equals(status)
+            && loaded >= 1
+            && filtered == 0;
         if (success) {
             return new DorisStreamLoadResult(true, response.statusCode(), status, loaded, filtered, "");
         }

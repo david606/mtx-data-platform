@@ -75,6 +75,7 @@ class NacosRemoteAdmissionTest {
             assertEquals("common", marker(context, NacosConfigNames.COMMON_DATA_ID));
             assertEquals("worker", marker(context, NacosConfigNames.WORKER_DATA_ID));
             assertEquals("false", context.getEnvironment().getProperty("spring.cloud.nacos.config.refresh-enabled"));
+            assertFalse(hasSource(context, NacosConfigNames.ADMIN_DATA_ID));
             for (NacosPropertySource source : NacosPropertySourceRepository.getAll()) {
                 assertFalse(source.isRefreshable());
             }
@@ -123,12 +124,53 @@ class NacosRemoteAdmissionTest {
     }
 
     @Test
+    void wrongCommonMarkerFails() throws Exception {
+        nacos.publish(nacos.namespace, NacosConfigNames.COMMON_DATA_ID, "mtx:\n  rdp:\n    config:\n      source: worker\n");
+        try {
+            PlatformConfigurationException failure = rootFailure(startArgs(
+                    nacos.workerUsername, nacos.workerPasswordForApp, nacos.namespace, "development"));
+            assertTrue(failure.getMessage().contains("缺少来源标记"));
+            assertTrue(failure.getMessage().contains(NacosConfigNames.SOURCE_COMMON));
+        } finally {
+            nacos.publish(nacos.namespace, NacosConfigNames.COMMON_DATA_ID, commonDocument());
+        }
+    }
+
+    @Test
+    void wrongApplicationMarkerFails() throws Exception {
+        nacos.publish(nacos.namespace, NacosConfigNames.WORKER_DATA_ID, commonDocument());
+        try {
+            PlatformConfigurationException failure = rootFailure(startArgs(
+                    nacos.workerUsername, nacos.workerPasswordForApp, nacos.namespace, "development"));
+            assertTrue(failure.getMessage().contains("缺少来源标记"));
+            assertTrue(failure.getMessage().contains(NacosConfigNames.SOURCE_WORKER));
+        } finally {
+            nacos.publish(nacos.namespace, NacosConfigNames.WORKER_DATA_ID, workerDocument());
+        }
+    }
+
+    @Test
     void localPropertyCannotForgeRemoteMarker() throws Exception {
         nacos.delete(nacos.namespace, NacosConfigNames.COMMON_DATA_ID);
         System.setProperty(NacosConfigNames.SOURCE_KEY, NacosConfigNames.SOURCE_COMMON);
         try {
             PlatformConfigurationException failure = rootFailure(startArgs(
                     nacos.workerUsername, nacos.workerPasswordForApp, nacos.namespace, "development"));
+            assertTrue(failure.getMessage().contains("未加载远程配置"));
+        } finally {
+            nacos.publish(nacos.namespace, NacosConfigNames.COMMON_DATA_ID, commonDocument());
+        }
+    }
+
+    @Test
+    void commandLineCannotForgeRemoteMarker() throws Exception {
+        nacos.delete(nacos.namespace, NacosConfigNames.COMMON_DATA_ID);
+        try {
+            String[] args = startArgs(nacos.workerUsername, nacos.workerPasswordForApp, nacos.namespace, "development");
+            String[] forged = new String[args.length + 1];
+            System.arraycopy(args, 0, forged, 0, args.length);
+            forged[args.length] = "--" + NacosConfigNames.SOURCE_KEY + "=" + NacosConfigNames.SOURCE_COMMON;
+            PlatformConfigurationException failure = rootFailure(forged);
             assertTrue(failure.getMessage().contains("未加载远程配置"));
         } finally {
             nacos.publish(nacos.namespace, NacosConfigNames.COMMON_DATA_ID, commonDocument());
@@ -244,6 +286,16 @@ class NacosRemoteAdmissionTest {
         };
     }
 
+    private static boolean hasSource(ConfigurableApplicationContext context, String dataId) {
+        String expectedName = NacosConfigNames.propertySourceName(dataId);
+        for (PropertySource<?> source : context.getEnvironment().getPropertySources()) {
+            if (expectedName.equals(source.getName()) || source.getName().startsWith(expectedName + " ")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String marker(ConfigurableApplicationContext context, String dataId) {
         String expectedName = NacosConfigNames.propertySourceName(dataId);
         for (PropertySource<?> source : context.getEnvironment().getPropertySources()) {
@@ -292,6 +344,7 @@ class NacosRemoteAdmissionTest {
         assertFalse(logs.contains("password="));
         assertFalse(logs.contains("accessToken="));
         assertFalse(logs.contains("Nacos client key init properties"));
+        assertFalse(logs.isBlank());
     }
 
     private static String commonDocument() {

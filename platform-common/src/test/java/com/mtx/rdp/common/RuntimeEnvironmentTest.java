@@ -34,6 +34,11 @@ class RuntimeEnvironmentTest {
         assertFalse(RuntimeEnvironment.localFallbackPermitted(List.of("production")));
         assertFalse(RuntimeEnvironment.localFallbackPermitted(List.of("company", "local")));
         assertFalse(RuntimeEnvironment.localFallbackPermitted(List.of()));
+        assertTrue(RuntimeEnvironment.singleWorkstationProfile("company"));
+        assertTrue(RuntimeEnvironment.singleWorkstationProfile("local"));
+        assertFalse(RuntimeEnvironment.singleWorkstationProfile("company,development"));
+        assertFalse(RuntimeEnvironment.singleWorkstationProfile("development"));
+        assertFalse(RuntimeEnvironment.singleWorkstationProfile("  "));
         assertNull(RuntimeEnvironment.deploymentProfile(List.of("local")));
         assertEquals("development", RuntimeEnvironment.deploymentProfile(List.of("development")));
     }

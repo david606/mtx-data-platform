@@ -13,12 +13,15 @@ import org.springframework.boot.env.EnvironmentPostProcessor;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
-import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
 
 /**
- * 在配置数据加载之后、创建 Bean 之前核对远程属性源。
- * 只读取名称为 group@dataId 的属性源，不用 Environment.getProperty 判断来源。
+ * 远程属性源准入
+ * <pre>
+ * 1. 在配置数据加载之后、Bean 创建之前执行。
+ * 2. 只检查名为 MTX_RDP@DataId 的属性源及其来源标记，不用 Environment.getProperty 判断来源。
+ * 3. 显式回退已经生效时跳过远程检查。
+ * </pre>
  */
 public class NacosRemoteAdmissionEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
 
@@ -53,10 +56,7 @@ public class NacosRemoteAdmissionEnvironmentPostProcessor implements Environment
         if (profiles.stream().noneMatch(NacosRemoteAdmissionEnvironmentPostProcessor::isKnownProfile)) {
             return;
         }
-        if (RuntimeEnvironment.localFallbackPermitted(profiles) && RuntimeEnvironment.localFallbackRequested()) {
-            environment.getPropertySources().addFirst(new MapPropertySource(
-                    "mtxRdpLocalFallback",
-                    Map.of("spring.cloud.nacos.config.enabled", "false")));
+        if (explicitFallback(environment)) {
             return;
         }
         if (!Boolean.FALSE.equals(environment.getProperty(
@@ -82,6 +82,11 @@ public class NacosRemoteAdmissionEnvironmentPostProcessor implements Environment
                                 + " 缺少来源标记 " + required.getValue());
             }
         }
+    }
+
+    private static boolean explicitFallback(ConfigurableEnvironment environment) {
+        return RuntimeEnvironment.localFallbackRequested()
+                && RuntimeEnvironment.singleWorkstationProfile(environment.getProperty("spring.profiles.active"));
     }
 
     /**

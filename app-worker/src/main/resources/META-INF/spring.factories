@@ -1,6 +1,3 @@
-org.springframework.boot.context.config.ConfigDataLocationResolver=\
-com.mtx.rdp.worker.LocalFallbackNacosLocationResolver
-org.springframework.boot.context.config.ConfigDataLoader=\
-com.mtx.rdp.worker.SkippedNacosImportLoader
 org.springframework.boot.env.EnvironmentPostProcessor=\
+com.mtx.rdp.worker.NacosLocalFallbackEnvironmentPostProcessor,\
 com.mtx.rdp.worker.NacosRemoteAdmissionEnvironmentPostProcessor
