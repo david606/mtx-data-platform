@@ -11,6 +11,6 @@
 | [development](development/) | 本地开发、构建和调试约定，以及工程准入评估 | 已写入 JDK 25 构建说明、[当前工程准入边界与下一阶段实施路线评估](development/当前工程准入边界与下一阶段实施路线评估.md)、[Stage C 第一轮架构骨架落地路线与端到端链路规划](development/Stage-C-第一轮架构骨架落地路线与端到端链路规划.md) 和 [开发环境凭据整改记录](development/dev-environment-credential-remediation.md) |
 | [deployment](deployment/) | 部署拓扑与发布步骤 | 尚无已确认部署方案 |
 | [operations](operations/) | 运行、告警和排障 | 尚无已确认运行手册 |
-| [decisions](decisions/) | 架构与技术基线决策 | 已记录版本锁定 |
+| [decisions](decisions/) | 架构与技术基线决策 | 已记录版本锁定和 [Nacos 配置中心](decisions/0006-nacos-config-center.md) |
 
 代码中的包名、依赖和调度隔离需要与这里的约束一致。约束变化时先新增决策记录，再改实现。

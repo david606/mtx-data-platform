@@ -75,8 +75,9 @@ MTX Data Platform（简称 MTX RDP）是面向连锁餐饮企业的统一数据�
 | Apache Doris | 4.0.7，由 ADR-0005 接受 | 服务器版本已确定。客户端和驱动版本未锁定，Writer 未实现 |
 | Apache DolphinScheduler | 未来复杂 DAG 与工作流的演进方向 | 当前不引入依赖，不是正在使用的调度器 |
 | Compiler Plugin | 3.15.0 | 根 POM 已配置 |
+| Nacos 配置中心 | 产品已由 [ADR-0006](docs/decisions/0006-nacos-config-center.md) 接受。建议 Spring Cloud Alibaba `2025.0.0.0`、Nacos 3.0.3 | 根 POM 没有对应 BOM。应用尚未接入。JDK 25 启动验证尚未执行。不采用面向 Spring Boot 4 的 2025.1.x |
 
-明确不采用：JDK 27、Spring Boot 4、JUnit 6、RocketMQ、XXL-JOB、TestNG。MySQL 目标版本是 8.0.46，不要引入驱动，也不要改成 8.4。Redis、Flyway 未决策，不要引入对应依赖。
+明确不采用：JDK 27、Spring Boot 4、JUnit 6、RocketMQ、XXL-JOB、TestNG。MySQL 目标版本是 8.0.46，不要引入驱动，也不要改成 8.4。Redis、Flyway 未决策，不要引入对应依赖。Nacos 服务注册与发现不在 ADR-0006 范围内，不要随配置中心一并引入。
 
 ## 4. 固定十模块架构
 

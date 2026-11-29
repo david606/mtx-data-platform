@@ -24,6 +24,7 @@ alwaysApply: true
 - MySQL 8.0.46 是 ADR-0005 已接受的目标服务器版本。不要写成笼统的 8.0，不要改成 8.4，不要把它写成仍处于常规维护支持，也不要引入驱动或写成已经接入。Redis、Flyway 仍未决策，不要引入对应依赖。
 - 测试使用 JUnit Jupiter 5.12.2，由 Spring Boot BOM 管理。不要换成 TestNG，也不要在未更新决策时升到 JUnit 6。
 - 数据处理是自研 Transform / Pipeline。当前能力模块仍是骨架，不代表转换或流程已经实现。
+- Nacos 是 ADR-0006 已接受的配置中心。建议使用 Spring Cloud Alibaba `2025.0.0.0` 与 Nacos 3.0.3，但根 POM 尚未导入，两个应用也尚未接入。不要改用 Spring Boot 4 对应的 2025.1.x，也不要把建议版本写成已经在 JDK 25 上验证。
 
 没有新的决策记录时，不要替换上述方案，也不要只为了使用最新版本加入未经验证的依赖。BOM 或 `dependencyManagement` 中出现某个坐标，不等于该依赖已经进入编译或运行类路径。
 
