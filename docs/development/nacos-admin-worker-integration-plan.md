@@ -1,18 +1,33 @@
 # Nacos Admin / Worker 最小接入方案
 
-状态：实施设计。本文不修改正式代码、POM、正式 YAML 或 ADR-0006。
+状态：修订后的实施设计。本文只更新方案，不修改正式代码、POM、正式 YAML 或 ADR-0006。
 
-依据是 [ADR-0006](../decisions/0006-nacos-config-center.md)、[第三轮验证](nacos-third-integration-readiness-validation.md)，以及 Nacos Server 3.0.3 标签中的授权实现。监听权限的结论来自该标签源码和第三轮已复现的 403 / 200，不是对 ACL 的猜测。
+依据是 [ADR-0006](../decisions/0006-nacos-config-center.md)、[第三轮验证](nacos-third-integration-readiness-validation.md)，以及本轮对 Spring Boot 3.5.16 与 Spring Cloud Alibaba `2025.0.0.0` 的最小启动探针。监听权限的结论来自 Nacos Server 3.0.3 标签源码和第三轮已复现的 403 / 200。
+
+本修订对照的原方案提交是 `d91b3d5e1ba705c94973fb0d7f9772524fffd1d3`。工作区里另有一份尚未提交的自定义 `mtx-rdp-nacos:` 解析器实现。那份实现不是本方案，正式接入不沿用它。
 
 ## 结论
 
-Admin 和 Worker 可以使用两个独立账号。正式接入的第一段关闭监听，因此可以按 Data ID 限制读取范围。Nacos 3.0.3 不能把监听限制到单个 Data ID。一旦打开监听，授权必然覆盖该 Namespace 下的全部配置读取。本方案接受这个事实，并在第一段不打开监听。
+配置的连接、读取、合并、Environment 集成和类型转换交给 Spring Boot 与 Spring Cloud Alibaba。自定义代码只留三处：显式回退开关、远程属性源准入、已验证泄露路径上的日志过滤。
 
-不调整 ADR-0006 的环境 Namespace。`mtx-rdp-development`、`mtx-rdp-test`、`mtx-rdp-production` 继续按环境划分，不按应用划分。
+Admin 和 Worker 仍采用方案 A 的只读形态：共享环境 Namespace，独立账号，只授予各自 Data ID 的读权限，并且显式关闭配置监听。不调整 ADR-0006 的 Namespace。
 
-推荐方案 A 的只读形态：共享环境 Namespace，Admin、Worker 使用独立账号，只授予各自需要的 Data ID 读权限，并且显式关闭配置监听。
+## 1. 与 d91b3d5 方案的差异
 
-## 1. ADR-0006 配置命名
+| 项 | d91b3d5 | 本修订 |
+| --- | --- | --- |
+| 配置加载 | 应用自己的导入前缀和位置解析器 | 标准 `optional:nacos:`。框架负责连接、Group、Data ID、合并和绑定 |
+| 本地回退 | 早期处理器改写 YAML 中的 `spring.config.import` | 早期处理器只在允许回退时写入 `spring.cloud.nacos.config.enabled=false`。它读不到、也不改 YAML 导入 |
+| 非 optional 导入 | 作为强制远程配置 | 不采用。`enabled=false` 时官方解析器不再认 `nacos:`，Spring 会把非 optional 位置交给标准文件解析器并启动失败 |
+| 断连是否靠导入失败 | 认为导入层只记空内容 | 本轮探针确认：地址为空时客户端连接 `127.0.0.1:8848`，日志出现 `is empty`，进程仍然启动。部署环境靠准入失败，不靠导入异常 |
+| 准入 | Admin、Worker 各写一套处理器 | 同一套延迟检查。两个应用只声明自己的 Data ID 和来源标记 |
+| Profile 与 Namespace | 单独放在准入里 | 仍放在同一套延迟检查里。不另建环境识别框架，也不单靠 Jakarta Validation |
+| 日志 | 两个应用各带一份过滤配置 | 保留，但覆盖范围只写第三轮已经出现的路径 |
+| 动态刷新、监听、缓存、版本 | 第一段不做 | 不变 |
+
+方案 A、B、C 的选择不变。仍不采用每应用一个 Namespace，也不采用两个应用共享一个账号。
+
+## 2. ADR-0006 配置命名
 
 | 项 | 已接受取值 |
 | --- | --- |
@@ -20,26 +35,9 @@ Admin 和 Worker 可以使用两个独立账号。正式接入的第一段关闭
 | Group | `MTX_RDP` |
 | Data ID | `mtx-rdp-common.yaml`、`mtx-rdp-admin.yaml`、`mtx-rdp-worker.yaml` |
 | 环境身份 | Spring Profile：`development`、`test`、`production`、`company`、`local` |
-| 本地回退 | 只对 `company`、`local` 有效，必须显式打开。部署环境即使打开也拒绝启动 |
-| 动态刷新 | 默认关闭。第一段不实现白名单 |
+| 本地回退 | 只对单独的 `company` 或 `local` 有效，必须显式打开。部署环境即使打开也必须拒绝启动 |
+| 动态刷新 | 第一段关闭。不实现白名单、监听器、缓存或变更事件 |
 | 凭据 | 用户名和口令来自环境变量或受保护的本地配置，不进入 Git、Nacos 配置正文或日志 |
-
-`company` 与 `local` 仍使用对应环境的 Namespace，只是允许在显式回退时不连接 Nacos。
-
-## 2. Admin 与 Worker 的加载关系
-
-当前两个应用都没有 Nacos 依赖，也没有 `spring.config.import`。启动只读取本模块的 `application.yml`，以及已激活 Profile 对应的 `application-company.yml` 或 `application-local.yml`。
-
-正式接入后：
-
-| 应用 | 加载的 Data ID | 不加载 |
-| --- | --- | --- |
-| Admin | `mtx-rdp-common.yaml`，然后 `mtx-rdp-admin.yaml` | `mtx-rdp-worker.yaml` |
-| Worker | `mtx-rdp-common.yaml`，然后 `mtx-rdp-worker.yaml` | `mtx-rdp-admin.yaml` |
-
-后导入的应用配置覆盖 common 中的同名键。common 放两边都需要、且允许被应用配置覆盖的参数。只属于一个应用的参数放进该应用的 Data ID。
-
-Namespace 由环境变量选择，取值必须与 Profile 对应：
 
 | Profile | Namespace |
 | --- | --- |
@@ -47,192 +45,145 @@ Namespace 由环境变量选择，取值必须与 Profile 对应：
 | `test` | `mtx-rdp-test` |
 | `production` | `mtx-rdp-production` |
 
-`company` 和 `local` 在未回退时连接 development Namespace。它们不是新的 Namespace。
+`company` 与 `local` 不是新的 Namespace。未回退时连接 development Namespace。
 
-Group 固定为 `MTX_RDP`，写在应用 YAML 中。地址、端口、Namespace、用户名和口令只来自环境变量，不写进 Java。
+## 3. 框架负责的加载
 
-## 3. Nacos 3.0.3 权限机制
+两个应用的 `application.yml` 使用官方前缀，顺序固定。Admin 的第二份是 `mtx-rdp-admin.yaml`，Worker 的第二份是 `mtx-rdp-worker.yaml`：
 
-### 监听请求如何形成资源
-
-`ConfigChangeBatchListenRequestHandler`（标签 `3.0.3`，`config/.../ConfigChangeBatchListenRequestHandler.java`）对整个 `ConfigBatchListenRequest` 标注 `@Secured(action = READ, signType = CONFIG)`。它不按监听列表里的每一条 Data ID 分别鉴权。
-
-`ConfigGrpcResourceParser` 只对 `AbstractConfigRequest` 读取 Group 和 Data ID。`ConfigBatchListenRequest` 不是其子类，Group 和 Data ID 在子对象 `ConfigListenContext` 中。解析器因此得到空 Group、空 Name。第三轮服务端日志里的 `group=''`、`name=''` 与这段实现一致。
-
-### 空资源在匹配前被改写
-
-`AbstractCheckedRoleService.joinResource`（`plugin-default-impl/nacos-default-auth-plugin/.../AbstractCheckedRoleService.java`）在比较前改写资源：
-
-- Namespace 为空时使用默认 Namespace。
-- Group 为空时写成 `*`。
-- Name 为空时写成 `类型/*`。配置类型是 `config`，因此是 `config/*`。
-- 分隔符是 `:`（`plugin/auth/.../constant/Constants.java` 的 `Resource.SPLITTER`）。
-
-监听请求实际参与匹配的字符串是：
-
-```text
-<namespace>:*:config/*
+```yaml
+spring:
+  config:
+    import:
+      - optional:nacos:mtx-rdp-common.yaml?group=MTX_RDP&refreshEnabled=false
+      - optional:nacos:mtx-rdp-admin.yaml?group=MTX_RDP&refreshEnabled=false
+  cloud:
+    nacos:
+      config:
+        server-addr: ${MTX_RDP_NACOS_SERVER_ADDR:}
+        namespace: ${MTX_RDP_NACOS_NAMESPACE:}
+        username: ${MTX_RDP_NACOS_USERNAME:}
+        password: ${MTX_RDP_NACOS_PASSWORD:}
+        group: MTX_RDP
+        file-extension: yaml
+        refresh-enabled: false
+        enable-remote-sync-config: false
+        preference: remote
 ```
 
-具体配置查询仍使用真实 Group 和 Data ID，例如：
+`optional:` 只为了让显式回退能跳过位置。它不表示部署环境可以缺少配置。后导入的应用 Data ID 覆盖 common 的同名键。`preference: remote` 让远程属性源覆盖本地 YAML。`refresh-enabled` 与每条导入上的 `refreshEnabled=false` 都要写出，不使用 starter 的默认值 `true`。
 
-```text
-mtx-rdp-development:MTX_RDP:config/mtx-rdp-admin.yaml
-```
+依赖只放在根 POM 的 BOM 和两个应用里：
 
-已保存的权限字符串先把每个 `*` 替换成 `.*`，再用 `Pattern.matches` 做整串匹配。`*` 没有字面量转义，不能表示“Group 必须是星号字符、但不是任意 Group”。
+- Spring Cloud `2025.0.0`
+- Spring Cloud Alibaba `2025.0.0.0`
+- 应用依赖 `spring-cloud-starter-alibaba-nacos-config`，由 BOM 解析出 Nacos Client 3.0.3
 
-按同一替换规则核对：
+不引入 Nacos 服务发现。Nacos 客户端不进入任何 `platform-*` 模块。不新增 Maven 模块。
 
-| 已保存的读权限 | 能否通过监听 | common | admin | worker |
-| --- | --- | --- | --- | --- |
-| `<namespace>:MTX_RDP:config/mtx-rdp-admin.yaml` | 否 | 否 | 能 | 否 |
-| `<namespace>:MTX_RDP:config/mtx-rdp-common.yaml` | 否 | 能 | 否 | 否 |
-| `<namespace>:MTX_RDP:*` | 否 | 能 | 能 | 能 |
-| `<namespace>:*:config/*` | 能 | 能 | 能 | 能 |
-| `<namespace>:*:*` | 能 | 能 | 能 | 能 |
+本轮只检查了本地已解析的 `spring-alibaba-nacos-config-2025.0.0.0` 源码和下面的探针，没有改 POM。
 
-第三轮已经复现前两行的行为：只授予 `mtx-rdp-probe-a:MTX_RDP:*` 时，具体查询成功，监听返回 403；再授予 `mtx-rdp-probe-a:*:*` 后监听返回 200。源码说明 403 的原因是监听被改写成 `namespace:*:config/*`，而 `MTX_RDP:*` 匹配不到它。
+## 4. 必须保留的自定义代码
 
-因此不存在“只允许监听某几个 Data ID”的授权。任何能通过监听的权限，都会同时允许读取该 Namespace 中的全部配置。`namespace:*:config/*` 与 `namespace:*:*` 对本项目的配置读取范围相同；前者不覆盖命名服务，本项目也不启用 Nacos 服务发现。
+`platform-common` 不能依赖 Spring。下面两类处理器在 Admin 与 Worker 各放一份相同逻辑，差异只有必需 Data ID。不把它们做成新的配置框架。
 
-具体查询可以按 Data ID 授权。`MTX_RDP:*` 不是 Data ID 边界，它覆盖该 Group 下的 common、admin 和 worker。
+### 4.1 早期回退开关
 
-Spring Cloud Alibaba `2025.0.0.0` 的 `NacosConfigProperties.refreshEnabled` 默认是 `true`。不显式关闭时，客户端会注册监听，启动账号就必须拥有 Namespace 级配置读权限。
+`ConfigDataEnvironmentPostProcessor` 的顺序是 `HIGHEST_PRECEDENCE + 10`。回退开关使用 `HIGHEST_PRECEDENCE`，因此跑在配置导入之前。
 
-## 4. 三种方案
+本轮探针在这个时点读到：
 
-### 方案 A：共享 Namespace，应用独立账号
+- `getActiveProfiles()` 为空。
+- 命令行上的 `spring.profiles.active` 已经能读到。
+- `spring.config.import` 为 null。YAML 尚未加载。
 
-Admin、Worker 各有一个账号，使用同一个环境 Namespace。
+因此开关只读命令行、环境变量和系统属性里的 Profile，以及 `MTX_RDP_CONFIG_LOCAL_FALLBACK`。值为 `true`，并且 Profile 属性恰好是 `company` 或 `local` 时，把 `spring.cloud.nacos.config.enabled=false` 放到属性源最前。官方 `NacosConfigDataLocationResolver.isResolvable` 在该值为 false 时不再认 `nacos:`。`optional:nacos:` 随后被跳过，不连接服务器。
 
-第一段关闭监听时：
+YAML 不能打开这个开关。Profile 写在 `application.yml` 里时，早期开关看不见它，于是不会回退。这保持“不自动回退”。正式运行的 Profile 必须来自命令行或环境变量。
 
-- Admin 只授予 `mtx-rdp-common.yaml` 与 `mtx-rdp-admin.yaml` 的读权限。
-- Worker 只授予 `mtx-rdp-common.yaml` 与 `mtx-rdp-worker.yaml` 的读权限。
-- Admin 读不到 worker 配置，Worker 读不到 admin 配置。common 两边都能读，这是 ADR 的共享配置。
+### 4.2 延迟属性源准入
 
-打开监听之后，两个账号都必须获得 `<namespace>:*:config/*` 读权限。此时两个应用都能读取对方的 Data ID。独立账号仍然分开口令和失效范围，但不能再声称 Data ID 隔离。
+顺序是 `LOWEST_PRECEDENCE`，跑在 Config Data 完成之后、Bean 创建之前。检查只查找名称为 `MTX_RDP@<dataId>` 的属性源，不调用 `Environment.getProperty`，也不解析 YAML。
 
-### 方案 B：每个应用一个 Namespace
+通过条件：
 
-可以让监听权限停在各自 Namespace。这与 ADR-0006 冲突。ADR 的 Namespace 表示环境，不表示应用。common 还需要第三个 Namespace，或者复制到两个 Namespace。复制后，同一环境的公共配置有两份，刷新和漏改都不再有单一来源。
+1. 显式回退已经生效时直接返回。
+2. `spring.cloud.nacos.config.refresh-enabled` 的布尔值是 `false`。
+3. Namespace 等于第 2 节的 Profile 映射。多个部署 Profile，或部署 Profile 与 company、local 同时出现，都失败。
+4. common 源存在、非空，且源内 `mtx.rdp.config.source=common`。
+5. 应用源存在、非空。Admin 的标记是 `admin`，Worker 的标记是 `worker`。
 
-不采用，也不为此修改 ADR-0006。
+本地 YAML、环境变量和系统属性里的同名标记位于别的属性源，不能代替 `MTX_RDP@<dataId>`。
 
-### 方案 C：环境内共享一个账号
+Jakarta Validation 能在绑定阶段比较 Profile 和 Namespace，但那时 Bean 已经开始创建，而且它不能证明值来自远程属性源。Namespace 检查留在这一个准入器里，不并行再做一套声明式校验。
 
-实现最少。两个应用使用同一口令，任何一方的配置、日志或进程都能取出该口令并读取全部 Data ID。口令轮换会同时影响两个应用。第三轮已经证明口令会进入客户端日志，除非过滤器拦住。共享账号把这个失败面扩到两个进程。
+远程文档中的来源标记是准入约定，不是新的配置加载器。已有 `@ConfigurationProperties` 继续负责业务值的类型和范围。
 
-不采用。
+## 5. 不再采用的自定义逻辑
 
-## 5. 推荐方案
+- 自定义前缀 `mtx-rdp-nacos:`、跳过导入资源和对应加载器。
+- 早期处理器改写 `spring.config.import`。
+- 非 optional 的 `nacos:` 导入。本轮把 `enabled=false` 与非 optional 导入放在一起时，进程以 `StandardConfigDataLocationResolver` 的 `IllegalStateException` 失败，并没有跳过连接。
+- Admin 与 Worker 各写一套不同的加载或合并逻辑。
+- 自研 Nacos 客户端、配置缓存、配置版本、监听器和热更新。
+- 为了日志安全而关闭全部 Nacos INFO。
+- 用 Namespace 级读权限换取 Data ID 隔离。
 
-采用方案 A，并且第一段保持监听关闭。
+## 6. 本轮启动时序探针
 
-原因：
+探针位于临时目录，使用 `app-admin` 在 JDK 25 上解析出的 Spring Boot 3.5.16 与 Spring Cloud Alibaba `2025.0.0.0` 类路径。它不是 Admin 或 Worker 应用，也不能当作正式应用已经验证。
 
-- Namespace 继续按环境隔离，不改 ADR-0006。
-- 两个账号的口令和授权可以分别轮换。
-- 关闭监听后，Data ID 读权限能够限制 Admin 与 Worker 的读取范围。
-- common 只有一份，由两个应用按固定 Data ID 加载。
-- 不把“将来打开监听就必须放弃 Data ID 隔离”提前做成现在的授权。
-
-监听留到 ADR-0006 后续顺序的第 6 步。那一步开始前必须接受：监听账号拥有整个环境 Namespace 的配置读权限。在那之前不授予 `namespace:*:*` 或 `namespace:*:config/*`。
-
-## 6. 缺失、断连和非法配置
-
-`spring.cloud.nacos.config.refresh-enabled` 在两个应用的公共 YAML 中写成 `false`。不依赖 starter 的默认值。
-
-导入使用非 optional 的 `spring.config.import`，顺序是 common，然后本应用 Data ID。Group 使用 `group=MTX_RDP`。
-
-导入层在连接失败或 Data ID 不存在时会记为空内容，不抛出配置缺失异常。第三轮已验证。因此每个应用增加一个 `EnvironmentPostProcessor`，顺序晚于 `ConfigDataEnvironmentPostProcessor`。它只检查属性源名称：
-
-- Admin：`MTX_RDP@mtx-rdp-common.yaml`、`MTX_RDP@mtx-rdp-admin.yaml`
-- Worker：`MTX_RDP@mtx-rdp-common.yaml`、`MTX_RDP@mtx-rdp-worker.yaml`
-
-任一属性源不存在，或源内没有任何键，就抛出 `IllegalStateException` 并停止启动。检查只读取该属性源，不调用 `Environment.getProperty`。空注释文档不会形成属性源，同样失败。
-
-每个远程 Data ID 放入一个非敏感标记：
-
-| Data ID | 标记 |
+| 场景 | 实际结果 |
 | --- | --- |
-| `mtx-rdp-common.yaml` | `mtx.rdp.config.source=common` |
-| `mtx-rdp-admin.yaml` | `mtx.rdp.config.source=admin` |
-| `mtx-rdp-worker.yaml` | `mtx.rdp.config.source=worker` |
+| 早期处理器读取 `spring.config.import` | 值为 null |
+| 早期处理器读取命令行 Profile | `spring.profiles.active=company` 可见，`getActiveProfiles()` 仍为空 |
+| 地址为空，optional 或非 optional 导入，不回退 | 日志出现 `config[dataId=mtx-rdp-common.yaml, group=MTX_RDP] is empty`，客户端连接 `127.0.0.1:9848`，进程启动成功，没有 `MTX_RDP@` 属性源 |
+| `company` 且回退系统属性为 `true`，导入为 `optional:nacos:` | 早期动作为 `disable-nacos`，最终 `enabled=false`，进程启动成功。输出中没有 `127.0.0.1:9848` |
+| 同上，但导入不是 optional | 进程失败。原因是标准文件位置解析器被选中 |
+| `development` 且回退系统属性为 `true` | 早期动作为 `leave-enabled`，仍然连接 `127.0.0.1:9848`，并且在没有准入器时启动成功 |
+| Profile 属性为 `company,development` | 不关闭 Nacos，仍然连接 `127.0.0.1:9848` |
 
-本地 YAML 不提供这三个值。标记缺失或取值不符时停止启动。已有 `@ConfigurationProperties` 的类型和范围校验继续负责非法值；本段不新增业务配置模型。
+因此部署环境必须靠延迟准入失败。只把导入写成非 optional，挡不住本轮看到的空结果启动。
 
-Profile 与 Namespace 不一致时停止启动。例如 `production` 却拿到 `mtx-rdp-development`。
+## 7. 权限
 
-`development`、`test`、`production` 不接受本地回退。`mtx.rdp.config.local-fallback=true` 在这三个 Profile 上仍然停止启动。
+授权资源保持 `namespace:MTX_RDP:config/<dataId>`，动作是 `r`。不授予写权限，不授予 `namespace:*:*` 或 `namespace:*:config/*`。
 
-## 7. 日志
+监听请求在 Server 3.0.3 上匹配的是 `<namespace>:*:config/*`。任何能通过监听的权限都会同时允许读取该 Namespace 的全部配置。第一段不注册监听，所以不需要这笔权限。
 
-Nacos Client 3.0.3 在 INFO 打印初始化参数，口令只做部分打码。登录失败时，`HttpLoginProcessor` 会在错误日志中写出未打码口令。第三轮已验证。
+本轮实际执行了工作区中尚未提交的 `NacosRemoteAdmissionTest#dataIdPermissionsFollowTheAccount`。它用 `NacosFactory` 对临时 Nacos Server 3.0.3 调用 `getConfig`，容器只绑定 `127.0.0.1`，结束后删除。命令于 2026-11-29 19:34:24 结束，`BUILD SUCCESS`，该测试 1 个、失败 0。这不是两个正式应用启动后的验证。
 
-两个应用各自在 `src/main/resources` 提供 `nacos-logback14.xml`。运行时适配器加载这个类路径资源，应用内的同名文件覆盖客户端 jar 中的默认文件。只在配置文件 Appender 上增加过滤器，拒绝包含以下文本的事件：
+| 操作 | 本轮结果 |
+| --- | --- |
+| Admin 账号读取 common | 成功 |
+| Admin 账号读取 admin | 成功 |
+| Admin 账号读取 worker | 拒绝，异常为 403 |
+| Worker 账号读取 common | 成功 |
+| Worker 账号读取 worker | 成功 |
+| Worker 账号读取 admin | 拒绝，异常为 403 |
+
+六项都在这一次服务端授权中执行。没有把权限放宽到 Namespace。
+
+## 8. 日志
+
+本轮没有重跑日志用例，也没有在 Nacos Client 3.0.3 中找到一个只关闭口令行、同时保留其他 INFO 的官方开关。结论沿用第三轮已经执行的观察：初始化参数日志会保留长度不少于 8 的口令的首尾片段；登录失败日志会写出未打码口令。
+
+正式接入仍保留最小过滤器，只拒绝已经看到的这些文本：
 
 - `Nacos client key init properties`
 - `Nacos client all init properties`
 - `password=`
 - `accessToken=`
 
-过滤器不降低其他 INFO，不断开 `get from server error` 或 `Fail to connect`。不把 `com.alibaba.nacos.client.config.impl` 调到 DEBUG。
+过滤器挂在客户端配置日志和远程日志的 Appender 上。它不降低其他 INFO。覆盖边界就是这几类文本。本方案不声称连接串、配置正文里的其他敏感字段或全部日志实现都已检查。
 
-`JM.LOG.PATH` 指向应用日志目录，不使用用户主目录下的默认 `logs/nacos`。
+`JM.LOG.PATH` 指向应用日志目录，不使用用户主目录下的默认位置。
 
-## 8. 监听权限
-
-第一段不注册配置监听，因此不授予监听所需的 Namespace 级读权限。
-
-两个账号的权限：
-
-| 账号 | 读权限 | 写权限 |
-| --- | --- | --- |
-| Admin | `<namespace>:MTX_RDP:config/mtx-rdp-common.yaml`，`<namespace>:MTX_RDP:config/mtx-rdp-admin.yaml` | 无 |
-| Worker | `<namespace>:MTX_RDP:config/mtx-rdp-common.yaml`，`<namespace>:MTX_RDP:config/mtx-rdp-worker.yaml` | 无 |
-
-每个环境各建这一对账号。development、test、production 的账号不交叉授权。
-
-客户端权限字符串使用 `namespace:group:config/dataId`。控制台里的 `namespace:group:*` 会覆盖该 Group 的全部 Data ID，不用于这两个账号。
-
-## 9. 本地回退
-
-公共 YAML 写 `mtx.rdp.config.local-fallback: false`。`application-company.yml` 和 `application-local.yml` 不把它改成 `true`。
-
-回退只通过启动前的环境变量 `MTX_RDP_CONFIG_LOCAL_FALLBACK=true` 打开。一个顺序早于配置导入的 `EnvironmentPostProcessor` 仅在 Profile 是 `company` 或 `local` 且该值为 `true` 时，把 Nacos 导入改为跳过。部署 Profile 上忽略该变量。
-
-未设置变量时，`company` 和 `local` 也连接 Nacos。回退不是默认启动方式。
-
-## 10. Task 执行期间的配置
-
-本段不打开动态刷新，不重建连接池或线程池，也不新增 Task 配置副本。
-
-ADR-0006 已经要求 Task 开始时固定关键配置。当前还没有 Task 执行实现，具体键也尚未确定。Nacos 接入不提前实现这套副本。后续 Pipeline 执行开始时读取当时已经绑定的配置并保留到该次执行结束。配置中心之后的变化不进入这份额定副本。
-
-## 11. 正式代码涉及的文件
-
-本文件完成时，以下文件都还没有修改。
-
-| 文件 | 职责 |
-| --- | --- |
-| `pom.xml` | 在 Spring Boot BOM 之后导入 Spring Cloud `2025.0.0` 与 Spring Cloud Alibaba `2025.0.0.0`。不把客户端写进 platform 模块 |
-| `app-admin/pom.xml`、`app-worker/pom.xml` | 只增加 `spring-cloud-starter-alibaba-nacos-config` |
-| 两个 `application.yml` | 非 optional 导入、Group、`refresh-enabled: false`、回退默认 `false`、标记键不在本地提供 |
-| `app-admin` 与 `app-worker` 的回退 `EnvironmentPostProcessor` | 仅 `company`、`local` 且环境变量为 `true` 时跳过 Nacos 导入 |
-| `app-admin` 与 `app-worker` 的准入 `EnvironmentPostProcessor` | 检查两个命名属性源、标记值和 Namespace |
-| 两个 `META-INF/spring.factories` | 注册上述处理器。Spring Boot 3.5.16 不从 `META-INF/spring/*.imports` 加载它 |
-| 两个 `nacos-logback14.xml` 与对应过滤器 | 去掉初始化参数和登录正文中的口令 |
-| 两个应用的测试 | 覆盖第 12 节 |
-
-Nacos 依赖不进入 `platform-common`、`platform-core`、`platform-pipeline` 或其他 platform 模块。不新增模块。不修改 ADR-0006。
-
-## 12. 配置加载时序
+## 9. 时序
 
 ### 变更前
 
-当前没有 Nacos 链路。
+当前已提交代码没有 Nacos 链路。
 
 ```mermaid
 sequenceDiagram
@@ -247,86 +198,64 @@ sequenceDiagram
     Boot->>Beans: 绑定并启动
 ```
 
-没有远程配置、准入检查或本地回退开关。Nacos 不可用对这条链路没有影响。
-
 ### 变更后
 
-以下组件都是 [规划中]，本文不实现。
+以下新增节点仍是 [规划中]。本文没有把它们写进正式代码。
 
 ```mermaid
 sequenceDiagram
     participant Main as 启动类 [复用]
-    participant Boot as Spring Boot [复用]
-    participant Fallback as 回退处理器 [新增][规划中]
-    participant Nacos as Nacos Server 3.0.3 [外部][规划中]
-    participant Guard as 准入处理器 [新增][规划中]
+    participant Boot as Spring Boot 3.5.16 [复用]
+    participant Switch as 回退开关 [新增][规划中]
+    participant Nacos as Nacos Config Data [外部][规划中]
+    participant Guard as 属性源准入 [新增][规划中]
     participant Beans as 配置绑定 [修改][规划中]
 
-    Main->>Boot: main
-    Boot->>Fallback: company 或 local 且回退变量为 true
-    alt 显式回退
-        Fallback->>Boot: 跳过 Nacos 导入
-        Boot->>Beans: 只使用现有 YAML
+    Main->>Boot: 命令行 Profile 与环境变量
+    Boot->>Switch: 配置导入之前
+    alt company 或 local，且回退变量为 true
+        Switch->>Boot: enabled=false
+        Boot->>Beans: optional 导入被跳过，只使用现有 YAML
     else 默认路径
-        Boot->>Nacos: 读取 common，再读取本应用 Data ID
-        Nacos-->>Boot: 配置正文或空内容
-        Boot->>Guard: 检查两个属性源、标记和 Namespace
-        alt 源缺失、断连、标记不符或部署环境要求回退
+        Switch->>Boot: 不改 enabled
+        Boot->>Nacos: optional:nacos common，再导入本应用 Data ID
+        Nacos-->>Boot: MTX_RDP@DataId 或空结果
+        Boot->>Guard: Config Data 之后
+        alt 源缺失、标记不符、Namespace 不符或刷新被打开
             Guard-->>Boot: 停止启动
         else 通过
-            Guard->>Beans: 绑定远程配置
+            Guard->>Beans: 绑定框架已经合并的配置
         end
     end
 ```
 
-对既有链路的影响：部署环境从“只依赖本地 YAML 即可启动”变为“两个远程属性源必须通过准入”。`company` 与 `local` 在未打开回退变量时同样改为远程准入。已打开回退变量时，这两个 Profile 保持现有 YAML 启动。Core 与 Pipeline 的调用关系不变，因为它们不参与配置加载。
+对既有链路的影响：未打开回退变量时，company 与 local 也要通过远程准入。打开回退变量时，只有单独的 company 或 local 继续使用现有 YAML。Core 与 Pipeline 不参与配置加载。
 
-## 13. 测试计划
+## 10. 正式接入前要补的测试
 
-正式代码提交前执行 `./mvnw -B clean verify`。另加两个应用内的测试，不连接公司或生产 Nacos。
+本轮没有执行 `./mvnw -B clean verify`，也没有用修订后的类启动 Admin 或 Worker。正式代码提交前执行该命令，并补上这些应用级测试：
 
-| 测试 | 期望 |
-| --- | --- |
-| 回退默认值 | 未设置环境变量时为关闭 |
-| `company` 或 `local` 且变量为 `true` | 不连接 Nacos，使用现有 YAML 启动 |
-| `development`、`test`、`production` 即使变量为 `true` | 启动失败 |
-| 缺少任一 Data ID、连接失败、空文档 | 创建 Bean 前失败 |
-| 标记被本地 YAML 或系统属性提前放入环境 | 仍然失败，因为检查的是 Nacos 属性源 |
-| Admin 账号读取 worker Data ID | 被服务端拒绝 |
-| Worker 账号读取 admin Data ID | 被服务端拒绝 |
-| 两个账号读取 common 和本应用 Data ID | 成功 |
-| `refresh-enabled=false` | 不出现监听 403，也不注册配置监听 |
-| 日志 | 成功、断连路径都不出现口令或 accessToken |
-| Namespace 与 Profile 不一致 | 启动失败 |
+| 测试 | 期望 | 本轮 |
+| --- | --- | --- |
+| company 或 local，未设置回退变量 | 连接 Nacos；地址为空时启动失败 | 只在探针上看到会连接默认地址并启动，准入尚未接到应用 |
+| company 或 local，回退变量为 true | 不连接 Nacos，使用现有 YAML 启动 | 探针已看到 optional 导入被跳过。正式应用未跑 |
+| development、test、production，即使变量为 true | 启动失败 | 探针看到 development 仍会连接并在没有准入时启动 |
+| 缺少任一 Data ID、空文档、连接失败 | Bean 创建前失败 | 第三轮和本轮探针都看到空结果不会自行失败。应用级准入未按本方案重跑 |
+| 本地属性伪造来源标记 | 仍然失败 | 本轮未跑 |
+| Profile 与 Namespace 不一致 | 启动失败 | 本轮未跑 |
+| `refresh-enabled=false` | 不注册监听 | 本轮未跑 |
+| 六个 Data ID 读写组合 | 第 7 节的结果 | 已在临时 Server 上用客户端执行 |
+| 日志不含第三轮已见的口令文本 | 过滤后的配置日志和远程日志 | 本轮未重跑 |
 
-权限四项使用独立的临时 Nacos 3.0.3，沿用第三轮的隔离方式。不修改现有容器和镜像。
+测试不连接公司或生产 Nacos。
 
-## 14. 接入之后回到 Pipeline
+## 11. 风险和是否阻断正式接入
 
-1. 按第 11 节修改两个应用和根 POM 的 BOM 导入。
-2. 完成第 13 节，并补齐 ADR-0006 后续顺序中的 development、test、production 启动验证。
-3. 回到 `platform-pipeline` 的执行实现。
-4. 执行实现确定 Task 关键配置键之后，再做刷新白名单。白名单不得包含 Kafka 连接、数据库连接池和 Worker 执行器参数。
-5. 打开监听之前，先接受 Namespace 级配置读权限，并单独调整两个账号的授权。那次调整不和 Pipeline 执行实现放在同一次变更里。
+可以按本方案进入正式接入。下面几项不改变方案，但没有它们就不能把正式应用说成已验证：
 
-## 15. 已验证与未验证
+- 延迟准入还没有接到 Admin 或 Worker 上。探针证明没有它时，部署环境会在 Nacos 不可用时启动。
+- Profile 与 Namespace 的失败路径本轮没有执行。
+- 日志过滤的有效性沿用第三轮，本轮没有重新取证。
+- 工作区里的自定义前缀实现与本方案冲突。正式接入应替换那份未提交实现，而不是在它上面继续加处理器。
 
-已验证：
-
-- JDK 25 上，Spring Cloud Alibaba `2025.0.0.0` 与 Nacos Client 3.0.3 可以读取远程配置。
-- 命名属性源准入可以拦住缺失、空文档和断连。
-- Appender 过滤器可以去掉初始化参数和登录错误中的口令。
-- 只授予 Group 范围读权限时，监听返回 403。Namespace 级读权限下，监听返回 200，内容变化后回调到达。
-- 3.0.3 源码说明监听匹配串是 `<namespace>:*:config/*`，Data ID 读权限匹配不到它。
-
-未验证，留在正式代码变更中完成：
-
-- Admin 与 Worker 模块本身尚未加入依赖、导入、处理器和过滤器。
-- Data ID 级双账号授权还没有在临时服务器上用 `config/<dataId>` 资源串执行。匹配规则来自源码；正式测试计划包含这一项。
-- development、test、production 三个 Namespace 尚未创建，生产失败路径尚未在正式应用上执行。
-
-## 16. 正式接入建议
-
-按方案 A 进入正式代码。第一段只做配置读取、准入、显式回退和日志过滤，并关闭监听。Admin 与 Worker 使用独立账号和 Data ID 读权限。Namespace 保持 ADR-0006 的环境划分。
-
-不要为了监听去授予整个 Namespace 的读权限，也不要改成每个应用一个 Namespace。监听和刷新白名单放到 Pipeline 执行实现之后的单独变更。
+不阻断的前提是正式接入只实现第 3 节到第 5 节，不恢复自定义位置解析器，也不打开监听。
