@@ -20,7 +20,7 @@ import org.springframework.core.env.PropertySource;
  * <pre>
  * 1. 在配置数据加载之后、Bean 创建之前执行。
  * 2. 只检查名为 MTX_RDP@DataId 的属性源及其来源标记，不用 Environment.getProperty 判断来源。
- * 3. 显式回退已经生效时跳过远程检查。
+ * 3. 只有早期处理器写入的专用属性源带有生效标记时，才跳过远程检查。
  * </pre>
  */
 public class NacosRemoteAdmissionEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
@@ -46,7 +46,7 @@ public class NacosRemoteAdmissionEnvironmentPostProcessor implements Environment
      * 核对远程配置是否可以进入 Bean 创建
      * <pre>
      * 1. 未知 Profile 不在这里拒绝，留给原有开发环境校验。
-     * 2. 显式回退只关闭 Nacos 自动配置，不再检查远程源。
+     * 2. 跳过远程检查前，必须在专用属性源上读到生效标记。
      * 3. 刷新必须关闭，Namespace 必须与 Profile 一致，两份远程源必须带上各自来源标记。
      * </pre>
      */
@@ -84,9 +84,19 @@ public class NacosRemoteAdmissionEnvironmentPostProcessor implements Environment
         }
     }
 
+    /**
+     * 只承认早期回退属性源里的生效标记。
+     * 同名的命令行、环境变量或 YAML 值不能跳过远程检查。
+     */
     private static boolean explicitFallback(ConfigurableEnvironment environment) {
-        return RuntimeEnvironment.localFallbackRequested()
-                && RuntimeEnvironment.singleWorkstationProfile(environment.getProperty("spring.profiles.active"));
+        PropertySource<?> source = environment.getPropertySources().get(NacosConfigNames.LOCAL_FALLBACK_SOURCE);
+        if (!(source instanceof EnumerablePropertySource<?> engaged)
+                || !NacosConfigNames.LOCAL_FALLBACK_SOURCE.equals(source.getName())) {
+            return false;
+        }
+        return "false".equals(String.valueOf(engaged.getProperty("spring.cloud.nacos.config.enabled")))
+                && NacosConfigNames.LOCAL_FALLBACK_ENGAGED.equals(
+                        String.valueOf(engaged.getProperty(NacosConfigNames.LOCAL_FALLBACK_ENGAGED_KEY)));
     }
 
     /**

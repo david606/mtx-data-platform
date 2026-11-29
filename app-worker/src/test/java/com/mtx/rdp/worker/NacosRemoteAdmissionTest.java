@@ -212,7 +212,12 @@ class NacosRemoteAdmissionTest {
                 context.stop();
             }
         });
-        assertNotNull(failure);
+        Throwable root = rootOf(failure);
+        assertInstanceOf(PlatformConfigurationException.class, root);
+        assertTrue(root.getMessage().contains("未加载远程配置"));
+        String stack = stackTrace(failure);
+        assertTrue(stack.contains("NacosRemoteAdmissionEnvironmentPostProcessor.postProcessEnvironment"));
+        assertFalse(stack.contains("finishBeanFactoryInitialization"));
         String logs = logs();
         assertFalse(logs.contains(password));
         assertFalse(logs.contains("password="));
@@ -306,6 +311,26 @@ class NacosRemoteAdmissionTest {
             }
         }
         return null;
+    }
+
+    private static Throwable rootOf(Throwable failure) {
+        Throwable root = failure;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        return root;
+    }
+
+    private static String stackTrace(Throwable failure) {
+        StringBuilder text = new StringBuilder();
+        Throwable current = failure;
+        while (current != null) {
+            for (StackTraceElement element : current.getStackTrace()) {
+                text.append(element.getClassName()).append('.').append(element.getMethodName()).append('\n');
+            }
+            current = current.getCause();
+        }
+        return text.toString();
     }
 
     private static PlatformConfigurationException rootFailure(String... args) {
