@@ -4,6 +4,7 @@ import com.mtx.rdp.common.ApplicationRole;
 import com.mtx.rdp.common.DevelopmentPlacement;
 import com.mtx.rdp.common.DevelopmentProfile;
 import com.mtx.rdp.common.PlatformConfigurationException;
+import com.mtx.rdp.common.RuntimeEnvironment;
 import com.mtx.rdp.common.StartupChecklist;
 import com.mtx.rdp.common.StartupReport;
 import java.util.List;
@@ -37,15 +38,43 @@ public class WorkerProcessStartup implements ApplicationRunner {
         this.healthEndpoint = healthEndpoint;
     }
 
+    /**
+     * 进程启动核对
+     * <pre>
+     * 1. development、test、production 走部署清单，不要求开发环境的 MySQL 与 Doris 参数。
+     * 2. company 与 local 仍走原来的开发环境清单。
+     * </pre>
+     */
     @Override
     public void run(ApplicationArguments args) {
+        List<String> profiles = List.of(environment.getActiveProfiles());
+        String deployment = RuntimeEnvironment.deploymentProfile(profiles);
+        if (deployment != null) {
+            StartupReport report = StartupChecklist.checkDeployment(
+                    environment.getProperty("spring.application.name"),
+                    WorkerApplication.APPLICATION_NAME,
+                    properties.getRole(),
+                    ApplicationRole.WORKER,
+                    profiles);
+            Status status = healthEndpoint.health().getStatus();
+            if (!Status.UP.equals(status)) {
+                throw new PlatformConfigurationException("进程健康状态不是 UP: " + status.getCode());
+            }
+            log.info(
+                    "进程启动完成 applicationName={} role={} environment={} health={}",
+                    report.applicationName(),
+                    report.role().configValue(),
+                    report.environmentLabel(),
+                    status.getCode());
+            return;
+        }
         StartupReport report = StartupChecklist.check(
                 environment.getProperty("spring.application.name"),
                 WorkerApplication.APPLICATION_NAME,
                 properties.getRole(),
                 ApplicationRole.WORKER,
-                List.of(environment.getActiveProfiles()));
-        DevelopmentPlacement placement = DevelopmentProfile.requireSingle(List.of(environment.getActiveProfiles()));
+                profiles);
+        DevelopmentPlacement placement = DevelopmentProfile.requireSingle(profiles);
         devInfrastructure.requireFor(placement);
         Status status = healthEndpoint.health().getStatus();
         if (!Status.UP.equals(status)) {

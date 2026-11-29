@@ -1,6 +1,22 @@
 spring:
   application:
     name: mtx-rdp-admin
+  config:
+    import:
+      - mtx-rdp-nacos:mtx-rdp-common.yaml?group=MTX_RDP&refreshEnabled=false
+      - mtx-rdp-nacos:mtx-rdp-admin.yaml?group=MTX_RDP&refreshEnabled=false
+  cloud:
+    nacos:
+      config:
+        server-addr: ${MTX_RDP_NACOS_SERVER_ADDR:}
+        namespace: ${MTX_RDP_NACOS_NAMESPACE:}
+        username: ${MTX_RDP_NACOS_USERNAME:}
+        password: ${MTX_RDP_NACOS_PASSWORD:}
+        group: MTX_RDP
+        file-extension: yaml
+        refresh-enabled: false
+        enable-remote-sync-config: false
+        preference: remote
   main:
     web-application-type: none
     banner-mode: off

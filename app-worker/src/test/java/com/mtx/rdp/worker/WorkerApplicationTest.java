@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mtx.rdp.common.PlatformConfigurationException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.actuate.health.HealthEndpoint;
 import org.springframework.boot.actuate.health.Status;
@@ -21,6 +22,7 @@ import org.springframework.test.context.TestPropertySource;
 
 @SpringBootTest
 @ActiveProfiles("company")
+@ExtendWith(ExplicitLocalFallbackExtension.class)
 @TestPropertySource(properties = {
         "mtx.rdp.dev.mysql.username=dev_only_user",
         "mtx.rdp.dev.mysql.password=invalid-example",
