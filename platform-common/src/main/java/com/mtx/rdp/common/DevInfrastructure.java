@@ -1,29 +1,14 @@
 package com.mtx.rdp.common;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
 
 /**
- * 开发环境里的服务地址和凭据。不建立连接。描述文本不包含账号、密码或 JDBC URL。
+ * 开发环境里的服务地址和凭据。地址来自当前 profile 的配置，本类不保存网络拓扑。
+ * 不建立连接。描述文本不包含账号、密码或 JDBC URL。
  */
 public class DevInfrastructure {
 
     public static final String SCOPE = "DEV_ONLY";
-    private static final HostPort LOCAL_MYSQL = new HostPort("127.0.0.1", 3306);
-    private static final HostPort COMPANY_MYSQL = new HostPort("192.168.1.50", 3306);
-    private static final HostPort LOCAL_KAFKA = new HostPort("127.0.0.1", 9092);
-    private static final HostPort COMPANY_KAFKA = new HostPort("192.168.1.51", 9092);
-    private static final HostPort LOCAL_DORIS_SQL = new HostPort("127.0.0.1", 9030);
-    private static final HostPort COMPANY_DORIS_SQL = new HostPort("192.168.1.50", 9030);
-    private static final HostPort LOCAL_DORIS_HTTP = new HostPort("127.0.0.1", 8030);
-    private static final HostPort COMPANY_DORIS_HTTP = new HostPort("192.168.1.50", 8030);
-    private static final Set<HostPort> LOCAL_DORIS_BE = Set.of(new HostPort("127.0.0.1", 8040));
-    private static final Set<HostPort> COMPANY_DORIS_BE = Set.of(
-            new HostPort("192.168.1.50", 8040),
-            new HostPort("192.168.1.51", 8040));
 
     private String placement;
     private String scope;
@@ -41,9 +26,9 @@ public class DevInfrastructure {
         if (!SCOPE.equals(scope)) {
             throw new PlatformConfigurationException("开发连接范围必须是 DEV_ONLY");
         }
-        requireService(mysql, "MySQL", expected);
-        requireKafka(expected);
-        requireDoris(expected);
+        requireService(mysql, "MySQL");
+        requireKafka();
+        requireDoris();
     }
 
     public String publicDescription() {
@@ -57,8 +42,9 @@ public class DevInfrastructure {
                 + " dorisBe=" + doris.beAllowlist;
     }
 
-    private static void requireService(Mysql mysql, String name, DevelopmentPlacement expected) {
-        requireExact(name, mysql.host, mysql.port, expected == DevelopmentPlacement.LOCAL ? LOCAL_MYSQL : COMPANY_MYSQL);
+    private static void requireService(Mysql mysql, String name) {
+        requireHost(name, mysql.host);
+        requirePort(name, mysql.port);
         requireText(name + " 数据库名不能为空", mysql.database);
         requireAccount(name, mysql.username, mysql.password);
         requireDuration(name + " 连接超时", mysql.connectTimeout);
@@ -68,13 +54,8 @@ public class DevInfrastructure {
         }
     }
 
-    private void requireKafka(DevelopmentPlacement expected) {
-        requireText("Kafka bootstrap 不能为空", kafka.bootstrapServers);
-        HostPort bootstrap = hostPort(kafka.bootstrapServers, "Kafka bootstrap");
-        HostPort allowed = expected == DevelopmentPlacement.LOCAL ? LOCAL_KAFKA : COMPANY_KAFKA;
-        if (!allowed.equals(bootstrap)) {
-            throw new PlatformConfigurationException("Kafka 地址不在当前开发环境白名单内");
-        }
+    private void requireKafka() {
+        requireEndpoint("Kafka bootstrap", kafka.bootstrapServers);
         requireText("Kafka 安全协议不能为空", kafka.securityProtocol);
         requireText("Kafka producer acks 不能为空", kafka.producer.acks);
         if (kafka.consumerGroup == null) {
@@ -82,35 +63,50 @@ public class DevInfrastructure {
         }
     }
 
-    private void requireDoris(DevelopmentPlacement expected) {
-        requireExact("Doris FE SQL", doris.feSqlHost, doris.feSqlPort,
-                expected == DevelopmentPlacement.LOCAL ? LOCAL_DORIS_SQL : COMPANY_DORIS_SQL);
-        requireExact("Doris FE HTTP", doris.feHttpHost, doris.feHttpPort,
-                expected == DevelopmentPlacement.LOCAL ? LOCAL_DORIS_HTTP : COMPANY_DORIS_HTTP);
+    private void requireDoris() {
+        requireHost("Doris FE SQL", doris.feSqlHost);
+        requirePort("Doris FE SQL", doris.feSqlPort);
+        requireHost("Doris FE HTTP", doris.feHttpHost);
+        requirePort("Doris FE HTTP", doris.feHttpPort);
         requireText("Doris 数据库名不能为空", doris.database);
         requireAccount("Doris", doris.username, doris.password);
         requireDuration("Doris Stream Load 超时", doris.streamLoadTimeout);
-        requireBeAllowlist(expected);
+        requireBeAllowlist(doris.beAllowlist);
     }
 
-    private void requireBeAllowlist(DevelopmentPlacement expected) {
-        List<HostPort> targets = beTargets(doris.beAllowlist);
-        if (targets.isEmpty()) {
+    private static void requireBeAllowlist(String raw) {
+        if (raw == null || raw.isBlank()) {
             throw new PlatformConfigurationException("Doris BE 允许列表不能为空");
         }
-        Set<HostPort> actual = new LinkedHashSet<>(targets);
-        Set<HostPort> allowed = expected == DevelopmentPlacement.LOCAL ? LOCAL_DORIS_BE : COMPANY_DORIS_BE;
-        if (actual.size() != targets.size() || !actual.equals(allowed)) {
-            throw new PlatformConfigurationException("Doris BE 地址不在当前开发环境白名单内");
+        boolean present = false;
+        for (String item : raw.split(",")) {
+            String token = item.trim();
+            if (!token.isEmpty()) {
+                requireEndpoint("Doris BE", token);
+                present = true;
+            }
+        }
+        if (!present) {
+            throw new PlatformConfigurationException("Doris BE 允许列表不能为空");
         }
     }
 
-    private static void requireExact(String name, String host, int port, HostPort allowed) {
-        requireText(name + " 主机不能为空", host);
-        requirePort(name, port);
-        if (!allowed.host().equals(host) || allowed.port() != port) {
-            throw new PlatformConfigurationException(name + " 地址不在当前开发环境白名单内");
+    private static void requireEndpoint(String name, String value) {
+        requireText(name + " 不能为空", value);
+        int colon = value.lastIndexOf(':');
+        if (colon <= 0 || colon == value.length() - 1) {
+            throw new PlatformConfigurationException(name + " 无效");
         }
+        requireHost(name, value.substring(0, colon));
+        try {
+            requirePort(name, Integer.parseInt(value.substring(colon + 1)));
+        } catch (NumberFormatException exception) {
+            throw new PlatformConfigurationException(name + " 无效");
+        }
+    }
+
+    private static void requireHost(String name, String host) {
+        requireText(name + " 主机不能为空", host);
     }
 
     private static void requirePort(String name, int port) {
@@ -138,35 +134,6 @@ public class DevInfrastructure {
         if (value == null || value.isBlank()) {
             throw new PlatformConfigurationException(message);
         }
-    }
-
-    private static HostPort hostPort(String value, String name) {
-        int colon = value.lastIndexOf(':');
-        if (colon <= 0 || colon == value.length() - 1) {
-            throw new PlatformConfigurationException(name + " 无效");
-        }
-        int port;
-        try {
-            port = Integer.parseInt(value.substring(colon + 1));
-        } catch (NumberFormatException exception) {
-            throw new PlatformConfigurationException(name + " 无效");
-        }
-        requirePort(name, port);
-        return new HostPort(value.substring(0, colon), port);
-    }
-
-    private static List<HostPort> beTargets(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return List.of();
-        }
-        List<HostPort> targets = new ArrayList<>();
-        for (String item : raw.split(",")) {
-            String token = item.trim();
-            if (!token.isEmpty()) {
-                targets.add(hostPort(token, "Doris BE"));
-            }
-        }
-        return targets;
     }
 
     public String getPlacement() {
@@ -450,8 +417,5 @@ public class DevInfrastructure {
         public void setStreamLoadTimeout(Duration streamLoadTimeout) {
             this.streamLoadTimeout = streamLoadTimeout;
         }
-    }
-
-    private record HostPort(String host, int port) {
     }
 }

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mtx.rdp.common.PlatformConfigurationException;
 import org.junit.jupiter.api.Test;
@@ -43,10 +44,10 @@ class AdminApplicationTest {
         assertEquals("admin", environment.getProperty("mtx.rdp.role"));
         assertEquals(Status.UP, healthEndpoint.health().getStatus());
         assertEquals("COMPANY", devInfrastructure.getPlacement());
-        assertEquals("192.168.1.50", devInfrastructure.getMysql().getHost());
-        assertEquals(3306, devInfrastructure.getMysql().getPort());
-        assertEquals("192.168.1.51:9092", devInfrastructure.getKafka().getBootstrapServers());
-        assertEquals("192.168.1.50:8040,192.168.1.51:8040", devInfrastructure.getDoris().getBeAllowlist());
+        assertFalse(devInfrastructure.getMysql().getHost().isBlank());
+        assertTrue(devInfrastructure.getMysql().getPort() > 0);
+        assertFalse(devInfrastructure.getKafka().getBootstrapServers().isBlank());
+        assertFalse(devInfrastructure.getDoris().getBeAllowlist().isBlank());
         assertFalse(devInfrastructure.publicDescription().contains("invalid-example"));
         assertFalse(devInfrastructure.publicDescription().contains("dev_only_user"));
     }

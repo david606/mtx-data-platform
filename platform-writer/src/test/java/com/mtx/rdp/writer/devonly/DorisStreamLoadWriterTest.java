@@ -17,6 +17,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.junit.jupiter.api.Test;
 
 class DorisStreamLoadWriterTest {
@@ -51,20 +52,21 @@ class DorisStreamLoadWriterTest {
             assertTrue(be.sawAuthorization());
             assertTrue(be.sawConnection());
             assertFalse(be.sawUserInfo());
+            assertFalse(result.failureMessage().contains("secret"));
         }
     }
 
     @Test
     void redirectToUnexpectedHostDoesNotSendAuthorization() throws Exception {
         try (LocalFe evil = LocalFe.json(200, "{\"Status\":\"Success\",\"NumberLoadedRows\":1,\"NumberFilteredRows\":0}");
-                LocalFe fe = LocalFe.redirect(evil, "http://user:secret@127.0.0.1:" + evil.port() + "/api/db/table/_stream_load")) {
+                LocalFe fe = LocalFe.redirect(evil, "http://user:secret@10.1.2.3:" + evil.port() + "/api/db/table/_stream_load")) {
             DorisStreamLoadResult result = writer(fe, new DorisBeEndpoint("192.0.2.10", 8040))
                     .load("mtx_rdp_dev_only", "dev_only_result", "label-host", "{}".getBytes());
             assertFalse(result.success());
-            assertEquals("Doris 重定向目标不在允许范围内", result.failureMessage());
+            assertEquals("Doris 重定向目标不在配置的 BE 范围内", result.failureMessage());
             assertFalse(evil.sawConnection());
             assertFalse(result.failureMessage().contains("secret"));
-            assertFalse(result.failureMessage().contains("Authorization"));
+            assertFalse(result.failureMessage().contains("10.1.2.3"));
         }
     }
 
@@ -75,7 +77,7 @@ class DorisStreamLoadWriterTest {
             DorisStreamLoadResult result = writer(fe, new DorisBeEndpoint("127.0.0.1", 1))
                     .load("mtx_rdp_dev_only", "dev_only_result", "label-port", "{}".getBytes());
             assertFalse(result.success());
-            assertEquals("Doris 重定向目标不在允许范围内", result.failureMessage());
+            assertEquals("Doris 重定向目标不在配置的 BE 范围内", result.failureMessage());
             assertFalse(evil.sawConnection());
             assertFalse(result.failureMessage().contains("secret"));
         }
@@ -106,7 +108,7 @@ class DorisStreamLoadWriterTest {
     @Test
     void rootAccountIsRejected() {
         assertThrows(IllegalArgumentException.class,
-                () -> new DorisStreamLoadWriter("127.0.0.1", 8030, "root", "secret", Set.of()));
+                () -> new DorisStreamLoadWriter("127.0.0.1", 8030, "root", "secret", Set.of(new DorisBeEndpoint("127.0.0.1", 8040))));
     }
 
     @Test
@@ -120,7 +122,10 @@ class DorisStreamLoadWriterTest {
     }
 
     private static DorisStreamLoadWriter writer(LocalFe fe, DorisBeEndpoint... allowed) {
-        return new DorisStreamLoadWriter("127.0.0.1", fe.port(), "dev_only_user", "secret", Set.of(allowed));
+        Set<DorisBeEndpoint> backends = allowed.length == 0
+                ? Set.of(new DorisBeEndpoint("127.0.0.1", 1))
+                : Set.of(allowed);
+        return new DorisStreamLoadWriter("127.0.0.1", fe.port(), "dev_only_user", "secret", backends);
     }
 
     private static final class LocalFe implements AutoCloseable {
@@ -130,21 +135,21 @@ class DorisStreamLoadWriterTest {
         private final AtomicBoolean sawUserInfo = new AtomicBoolean();
         private final AtomicBoolean sawConnection = new AtomicBoolean();
 
-        private LocalFe(int status, String body, String location) throws IOException {
-            server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        private LocalFe(int bindPort, int status, String body, String location) throws IOException {
+            server = new ServerSocket(bindPort, 1, InetAddress.getByName("127.0.0.1"));
             thread = new Thread(() -> serve(status, body, location));
             thread.start();
         }
 
         static LocalFe json(int status, String body) throws IOException {
-            return new LocalFe(status, body, null);
+            return new LocalFe(0, status, body, null);
         }
 
         static LocalFe redirect(LocalFe target, String location) throws IOException {
             if (target == null && location == null) {
-                return new LocalFe(307, "", null);
+                return new LocalFe(0, 307, "", null);
             }
-            return new LocalFe(307, "", location);
+            return new LocalFe(0, 307, "", location);
         }
 
         int port() {

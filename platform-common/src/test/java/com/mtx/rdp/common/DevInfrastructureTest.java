@@ -3,6 +3,7 @@ package com.mtx.rdp.common;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -11,93 +12,47 @@ class DevInfrastructureTest {
 
     @Test
     void descriptionOmitsAccountsAndPasswords() {
-        DevInfrastructure infrastructure = company();
+        DevInfrastructure infrastructure = configured("db.internal", 3307, "db.internal:19092");
         String description = infrastructure.publicDescription();
 
         assertFalse(description.contains("dev_only_user"));
         assertFalse(description.contains("invalid-example"));
         assertFalse(description.contains("jdbc:"));
-        assertEquals("COMPANY", infrastructure.getPlacement());
+        assertTrue(description.contains("db.internal:3307"));
     }
 
     @Test
-    void localAcceptsOnlyLoopback() {
-        DevInfrastructure infrastructure = local();
+    void addressAndPortComeFromConfiguration() {
+        DevInfrastructure infrastructure = configured("10.8.8.8", 13306, "kafka.internal:19092");
+        infrastructure.getDoris().setFeSqlHost("fe.internal");
+        infrastructure.getDoris().setFeSqlPort(19030);
+        infrastructure.getDoris().setFeHttpHost("fe.internal");
+        infrastructure.getDoris().setFeHttpPort(18030);
+        infrastructure.getDoris().setBeAllowlist("be-a.internal:18040,be-b.internal:18041");
 
-        infrastructure.requireFor(DevelopmentPlacement.LOCAL);
-        infrastructure.getMysql().setHost("192.168.1.50");
-
-        PlatformConfigurationException exception = assertThrows(
-                PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.LOCAL));
-        assertEquals("MySQL 地址不在当前开发环境白名单内", exception.getMessage());
-    }
-
-    @Test
-    void companyMysqlAcceptsOnlyTheListedAddress() {
-        DevInfrastructure infrastructure = company();
-        infrastructure.getMysql().setHost("192.168.1.51");
-
-        PlatformConfigurationException exception = assertThrows(
-                PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.COMPANY));
-        assertEquals("MySQL 地址不在当前开发环境白名单内", exception.getMessage());
-    }
-
-    @Test
-    void companyKafkaAcceptsOnlyTheListedAddress() {
-        DevInfrastructure infrastructure = company();
-        infrastructure.getKafka().setBootstrapServers("192.168.1.50:9092");
-
-        PlatformConfigurationException exception = assertThrows(
-                PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.COMPANY));
-        assertEquals("Kafka 地址不在当前开发环境白名单内", exception.getMessage());
-    }
-
-    @Test
-    void companyDorisFeAcceptsOnlyTheListedAddress() {
-        DevInfrastructure infrastructure = company();
-        infrastructure.getDoris().setFeSqlHost("192.168.1.51");
-
-        PlatformConfigurationException sqlException = assertThrows(
-                PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.COMPANY));
-        assertEquals("Doris FE SQL 地址不在当前开发环境白名单内", sqlException.getMessage());
-
-        infrastructure.getDoris().setFeSqlHost("192.168.1.50");
-        infrastructure.getDoris().setFeHttpPort(9030);
-        PlatformConfigurationException httpException = assertThrows(
-                PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.COMPANY));
-        assertEquals("Doris FE HTTP 地址不在当前开发环境白名单内", httpException.getMessage());
-    }
-
-    @Test
-    void companyDorisBeAcceptsOnlyTheListedAddresses() {
-        DevInfrastructure infrastructure = company();
-        infrastructure.getDoris().setBeAllowlist("192.168.1.51:8040,192.168.1.50:8040");
         infrastructure.requireFor(DevelopmentPlacement.COMPANY);
 
-        infrastructure.getDoris().setBeAllowlist("192.168.1.50:8040,10.0.0.8:8040");
-        PlatformConfigurationException exception = assertThrows(
-                PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.COMPANY));
-        assertEquals("Doris BE 地址不在当前开发环境白名单内", exception.getMessage());
+        assertEquals("10.8.8.8", infrastructure.getMysql().getHost());
+        assertEquals(13306, infrastructure.getMysql().getPort());
+        assertEquals("kafka.internal:19092", infrastructure.getKafka().getBootstrapServers());
+        assertEquals("be-a.internal:18040,be-b.internal:18041", infrastructure.getDoris().getBeAllowlist());
     }
 
     @Test
-    void unknownAddressIsRejected() {
-        DevInfrastructure infrastructure = company();
-        infrastructure.getMysql().setHost("10.1.2.3");
+    void blankHostAndInvalidPortAreRejected() {
+        DevInfrastructure blankHost = configured("db.internal", 3306, "db.internal:9092");
+        blankHost.getMysql().setHost(" ");
+        assertEquals("MySQL 主机不能为空", assertThrows(PlatformConfigurationException.class,
+                () -> blankHost.requireFor(DevelopmentPlacement.COMPANY)).getMessage());
 
-        assertThrows(PlatformConfigurationException.class,
-                () -> infrastructure.requireFor(DevelopmentPlacement.COMPANY));
+        DevInfrastructure invalidPort = configured("db.internal", 0, "db.internal:9092");
+        assertEquals("MySQL 端口无效", assertThrows(PlatformConfigurationException.class,
+                () -> invalidPort.requireFor(DevelopmentPlacement.COMPANY)).getMessage());
     }
 
     @Test
     void rootAccountIsRejected() {
-        DevInfrastructure infrastructure = company();
+        DevInfrastructure infrastructure = configured("db.internal", 3306, "db.internal:9092");
         infrastructure.getMysql().setUsername("root");
 
         PlatformConfigurationException exception = assertThrows(
@@ -109,7 +64,7 @@ class DevInfrastructureTest {
 
     @Test
     void blankPasswordFailsWithoutEchoingIt() {
-        DevInfrastructure infrastructure = company();
+        DevInfrastructure infrastructure = configured("db.internal", 3306, "db.internal:9092");
         infrastructure.getMysql().setPassword("   ");
 
         PlatformConfigurationException exception = assertThrows(
@@ -120,13 +75,13 @@ class DevInfrastructureTest {
         assertFalse(exception.getMessage().contains("invalid-example"));
     }
 
-    private static DevInfrastructure company() {
+    private static DevInfrastructure configured(String host, int mysqlPort, String kafkaBootstrap) {
         DevInfrastructure infrastructure = new DevInfrastructure();
         infrastructure.setPlacement("COMPANY");
         infrastructure.setScope(DevInfrastructure.SCOPE);
         DevInfrastructure.Mysql mysql = infrastructure.getMysql();
-        mysql.setHost("192.168.1.50");
-        mysql.setPort(3306);
+        mysql.setHost(host);
+        mysql.setPort(mysqlPort);
         mysql.setDatabase("mtx_rdp_dev_only");
         mysql.setUsername("dev_only_user");
         mysql.setPassword("invalid-example");
@@ -134,34 +89,21 @@ class DevInfrastructureTest {
         mysql.getPool().setMaximumSize(2);
         mysql.getPool().setMinimumIdle(0);
         DevInfrastructure.Kafka kafka = infrastructure.getKafka();
-        kafka.setBootstrapServers("192.168.1.51:9092");
+        kafka.setBootstrapServers(kafkaBootstrap);
         kafka.setConsumerGroup("");
         kafka.setSecurityProtocol("PLAINTEXT");
         kafka.getProducer().setAcks("all");
         kafka.getConsumer().setEnableAutoCommit(false);
         DevInfrastructure.Doris doris = infrastructure.getDoris();
-        doris.setFeSqlHost("192.168.1.50");
+        doris.setFeSqlHost(host);
         doris.setFeSqlPort(9030);
-        doris.setFeHttpHost("192.168.1.50");
+        doris.setFeHttpHost(host);
         doris.setFeHttpPort(8030);
-        doris.setBeAllowlist("192.168.1.50:8040,192.168.1.51:8040");
+        doris.setBeAllowlist(host + ":8040");
         doris.setDatabase("mtx_rdp_dev_only");
         doris.setUsername("dev_only_user");
         doris.setPassword("invalid-example");
         doris.setStreamLoadTimeout(Duration.ofSeconds(30));
-        infrastructure.requireFor(DevelopmentPlacement.COMPANY);
-        return infrastructure;
-    }
-
-    private static DevInfrastructure local() {
-        DevInfrastructure infrastructure = company();
-        infrastructure.setPlacement("LOCAL");
-        infrastructure.getMysql().setHost("127.0.0.1");
-        infrastructure.getKafka().setBootstrapServers("127.0.0.1:9092");
-        infrastructure.getDoris().setFeSqlHost("127.0.0.1");
-        infrastructure.getDoris().setFeHttpHost("127.0.0.1");
-        infrastructure.getDoris().setBeAllowlist("127.0.0.1:8040");
-        infrastructure.requireFor(DevelopmentPlacement.LOCAL);
         return infrastructure;
     }
 }

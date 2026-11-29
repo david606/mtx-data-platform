@@ -76,7 +76,11 @@ Admin 和 Worker 使用同一套 Spring profile，没有默认环境。不设置
 
 把 `.env.example` 复制为仓库根目录的 `.env`，执行 `chmod 600`，再把无效示例换成实际账号。`.env` 已被 Git 忽略。`.env.example` 不能当作启动配置。Spring Boot 不会读取这两个文件。
 
-`scripts/start-company.sh` 固定使用 `company`，`scripts/start-local.sh` 固定使用 `local`。脚本发现仅所有者可读写的 `.env` 时，只读取四个账号变量，不打印取值，也不采用文件里的地址。地址以 profile 文件为准。文件不存在时使用当前 shell 已经导出的账号变量。变量缺失或账号为 root 时立即失败，不会改用另一套环境。同名地址环境变量会覆盖 YAML，启动校验会拒绝白名单之外的地址。
+`scripts/start-company.sh` 固定使用 `company`，`scripts/start-local.sh` 固定使用 `local`。也可以直接设置 `SPRING_PROFILES_ACTIVE=company` 或 `SPRING_PROFILES_ACTIVE=local`。不选择环境时启动失败，同时选择两个环境时也失败，不会改用另一套配置。
+
+脚本发现仅所有者可读写的 `.env` 时，只按行读取四个账号变量，不把文件交给 shell 执行，也不打印取值。地址、端口、库名和 Kafka、Doris 目标都写在对应的 `application-company.yml` 或 `application-local.yml`。改地址只改这些文件。Java 不保存公司或家庭的固定地址。文件不存在时使用当前 shell 已经导出的账号变量。变量缺失或账号为 root 时立即失败。
+
+`DevOnlyChainMain` 仍不是 Worker 的默认启动步骤。它读取调用方给出的地址环境变量，不内置固定地址。
 
 ```bash
 scripts/start-company.sh admin
@@ -87,8 +91,6 @@ scripts/start-local.sh worker
 
 IDE 里把 `SPRING_PROFILES_ACTIVE` 设为 `company` 或 `local`，并在 Run Configuration 里填写同一组账号变量。Maven 直接运行时也要自己导出这些变量，因为 Spring Boot 不加载 `.env`。
 
-两套环境只有 IP 不同。端口、库名、用户名和密码相同。公司地址来自现有 DEV_ONLY 拓扑：MySQL `192.168.1.50:3306`，Kafka `192.168.1.51:9092`，Doris FE SQL `192.168.1.50:9030`，FE HTTP `192.168.1.50:8030`，BE `192.168.1.50:8040` 与 `192.168.1.51:8040`，库名 `mtx_rdp_dev_only`。家庭环境把这些主机都写成 `127.0.0.1`，端口和库名不变。两台 BE 在本机是同一个 `127.0.0.1:8040`，允许列表只保留这一条。
+当前 `application-company.yml` 与 `application-local.yml` 分别写着公司开发和本机开发的地址。两边的端口和库名目前相同，主机不同。以后改地址、端口或库名，只改对应的 profile 文件。Admin 与 Worker 使用同一份内容。
 
-连接超时 5 秒、Stream Load 超时 30 秒、池最大 2 是这份开发配置里新写的限制，不是从服务器读到的参数。当前进程只绑定这些值，不因为启动去连接数据库。脚本不执行 DDL。日志只写环境名、主机、端口、库名和 BE 允许列表。
-
-`DevOnlyChainMain` 仍是手工入口。它不再内置公司地址。地址变量缺失时失败。
+连接超时 5 秒、Stream Load 超时 30 秒、池最大 2 是这份开发配置里写的限制，不是从服务器读到的参数。当前进程只绑定这些值，不因为启动去连接数据库。脚本不执行 DDL。日志只写环境名、主机、端口、库名和 BE 允许列表，不写账号和密码。

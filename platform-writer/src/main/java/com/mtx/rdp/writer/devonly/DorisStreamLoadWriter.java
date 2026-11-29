@@ -16,7 +16,7 @@ import java.util.Set;
  * Doris Stream Load 写入
  * <pre>
  * 1. 用 JDK HTTP 客户端调用 Doris FE Stream Load。不引入 Doris Java 客户端。
- * 2. 认证信息只放在请求头，不进入异常文本。重定向只发往预先允许的 BE。
+ * 2. 认证信息只放在请求头，不进入异常文本。重定向只发往调用方配置的 BE。
  * </pre>
  */
 public final class DorisStreamLoadWriter {
@@ -65,7 +65,7 @@ public final class DorisStreamLoadWriter {
         if (password == null || password.isBlank()) {
             throw new IllegalArgumentException("Doris 密码不能为空");
         }
-        if (allowedBackends == null) {
+        if (allowedBackends == null || allowedBackends.isEmpty()) {
             throw new IllegalArgumentException("Doris BE 允许列表不能为空");
         }
         this.client = client;
@@ -119,7 +119,7 @@ public final class DorisStreamLoadWriter {
         String host = uri.getHost();
         int port = uri.getPort();
         if (host == null || port <= 0 || !allowed(host, port)) {
-            throw new RedirectRejected("Doris 重定向目标不在允许范围内");
+            throw new RedirectRejected("Doris 重定向目标不在配置的 BE 范围内");
         }
         try {
             return withoutUserInfo(uri);

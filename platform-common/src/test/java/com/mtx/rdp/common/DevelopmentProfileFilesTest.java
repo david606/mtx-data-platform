@@ -1,6 +1,7 @@
 package com.mtx.rdp.common;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.nio.file.Files;
@@ -31,6 +32,30 @@ class DevelopmentProfileFilesTest {
         assertEquals(0, git(root, "check-ignore", "-q", "--no-index", ".env.backup"));
         assertNotEquals(0, git(root, "check-ignore", "-q", "--no-index", ".env.example"));
         assertNotEquals(0, git(root, "ls-files", "--error-unmatch", ".env"));
+        assertNotEquals(0, git(root, "ls-files", "--error-unmatch", ".env.company"));
+        assertNotEquals(0, git(root, "ls-files", "--error-unmatch", ".env.local"));
+        assertEquals(0, git(root, "ls-files", "--error-unmatch", ".env.example"));
+    }
+
+    @Test
+    void exampleEnvContainsOnlyInvalidPlaceholders() throws Exception {
+        String example = Files.readString(reactorRoot().resolve(".env.example"));
+        assertFalse(example.contains("jdbc:"));
+        for (String line : example.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            int separator = trimmed.indexOf('=');
+            assertNotEquals(-1, separator);
+            String key = trimmed.substring(0, separator);
+            String value = trimmed.substring(separator + 1);
+            assertEquals(switch (key) {
+                case "MTX_RDP_DEV_MYSQL_USER", "MTX_RDP_DEV_DORIS_USER" -> "invalid-user";
+                case "MTX_RDP_DEV_MYSQL_PASSWORD", "MTX_RDP_DEV_DORIS_PASSWORD" -> "invalid-password";
+                default -> "";
+            }, value);
+        }
     }
 
     private static int git(Path root, String... args) throws Exception {
