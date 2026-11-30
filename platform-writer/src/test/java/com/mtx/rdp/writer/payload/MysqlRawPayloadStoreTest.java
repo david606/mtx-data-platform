@@ -136,11 +136,13 @@ class MysqlRawPayloadStoreTest {
     @Test
     void commitExceptionIsNotOrdinaryFailureAndDoesNotRetry() {
         Script script = new Script();
-        script.commitFailure = new SQLException("commit failed");
+        script.commitFailure = new SQLException("commit failed", "HY000", 1153);
 
         RawPayloadSaveResult result = store(script).save(new byte[] {9});
 
-        assertInstanceOf(RawPayloadSaveResult.CommitUnknown.class, result);
+        RawPayloadSaveResult.CommitUnknown unknown = assertInstanceOf(RawPayloadSaveResult.CommitUnknown.class, result);
+        assertEquals(true, unknown.detail().contains("SQLState=HY000"));
+        assertEquals(true, unknown.detail().contains("错误码=1153"));
         assertEquals(1, script.inserts);
         assertEquals(1, script.commits);
         assertEquals(0, script.rollbacks);

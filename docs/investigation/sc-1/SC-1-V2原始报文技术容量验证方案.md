@@ -1,9 +1,9 @@
 # SC-1 V2 原始报文技术容量验证方案
 
-- 状态：B 阶段前置调查与测试方案。不决定 C，不选择正式列类型，不授权写入测试或 DDL
-- V2 基线：`05eca79f2efd`（`main`）
+- 状态：B 阶段方案，并在 2026-11-30 补充了本机 DEV_ONLY 探针实测。不决定 C，不选择正式列类型
+- V2 基线：`ad359460105e3bc4de542fa08bf51e1b4f0ce1e5`（`main`）
 - 调查日期：2026-11-30
-- 本轮只读：未改 Java、DDL、Maven 依赖或服务器；未执行写入测试；未 commit / push
+- 早期调查只读。随后的落地只在本机 `127.0.0.1` 的 `mtx_rdp_dev_only` 上创建并清空探针表。未连生产库，未改正式 DDL，未 commit / push
 
 本文件回答：当前实现里原文从何处到 MySQL（若有）、各层容量约束、以及如何做可重复的技术容量验证。A / B / C 分离以 [容量证据矩阵](SC-1-V2样本核验与容量证据矩阵.md) 为准。正式引用模型以 [决策收口草案](../../development/SC-1-原始报文持久化决策收口草案.md) 为准。
 
@@ -194,7 +194,7 @@ DEV_ONLY 表名与库名不得当作正式 SC-1 命名（收口草案第 0 节�
 
 这条路径上的主体始终是 `byte[]`。`Utf8StructureTransform` 与 `RequiredStructureCheck` 不是必经环节。非 UTF-8、含 `0x00`、随机字节和长度为 0 的数组都必须能进入保存，不得先被文本解析或 `字段=值` 结构检查挡掉。
 
-现有 `DevOnlyChainRunner`、`FictionalMessageSource`、`DevOnlyPayload` 和内存 Pipeline 不能代替上述正式能力。Java 契约、JDBC 适配和 Worker 串行核验已经按显式调用实现。`MysqlRawPayloadStore` 只在 `autoCommit=true` 的连接上开始自己的事务，不接管调用方已有事务。提交结果未知或回滚失败后，结果的 `connectionReusable` 为 false，调用方必须丢弃该连接；实现不会为了恢复连接再提交或回滚。这些都是不连接数据库的单元测试。数据库实测仍未执行。单元测试通过不是数据库容量验证。要在数据库上执行本节测试，仍须单独的 DDL 授权和开发服务器写入授权。
+现有 `DevOnlyChainRunner`、`FictionalMessageSource`、`DevOnlyPayload` 和内存 Pipeline 不能代替上述正式能力。Java 契约、JDBC 适配和 Worker 串行核验已经按显式调用实现。`MysqlRawPayloadStore` 只在 `autoCommit=true` 的连接上开始自己的事务，不接管调用方已有事务。提交结果未知或回滚失败后，结果的 `connectionReusable` 为 false，调用方必须丢弃该连接；实现不会为了恢复连接再提交或回滚。明确失败也会带上这个标志。这些行为由不连接数据库的单元测试覆盖。本机 DEV_ONLY 探针实测见第 13 节。那一次实测不是正式表，也不是 B 的最终数字。默认 `./mvnw -B clean verify` 不打开探针，不连接数据库。
 
 变更前没有这条正式保存链路。变更后的调用关系如下。数据库表仍是规划中的，本图不表示已经建表或已经写入。
 
@@ -305,7 +305,7 @@ sequenceDiagram
 | 清理范围确认 | 清理前 `SELECT COUNT(*) ... WHERE batch_id=? AND ...`；计数与台账一致才允许 `DELETE` |
 | 禁止 | 无批次谓词的 `TRUNCATE` / 全表删；自动清理归属不明数据；在 COMPANY 未恢复认证前写入 |
 
-本轮：不建表、不写入、不清理。
+本轮早期调查：不建表、不写入、不清理。第 13 节的探针随后只在本机开发库创建 `dev_only_raw_payload_probe`，结束时删除该表全部行。没有清理其他表。
 
 ## 9. 失败处理与验收条件
 
@@ -361,16 +361,89 @@ sequenceDiagram
 2. 正式列应选 `BLOB` / `MEDIUMBLOB` / `LONGBLOB`。  
 3. 业务上限 C。  
 4. 生产容量或并发容量承诺。  
-5. 「当前实现已能透明保存任意字节并 MySQL 读回一致」——**不能**成立。  
-6. COMPANY 环境包大小与表结构——本轮未读到。  
-7. Connector/J 在大包下的额外缓冲拷贝次数——未实测。  
+5. 正式生产表上的透明保存和读回。第 13 节只覆盖本机 DEV_ONLY 探针，最大匹配是 16 MiB。
+6. COMPANY 环境包大小与表结构——本轮未读到。
+7. 把第 13 节的 16 MiB 成功写成 B 或 C。32 MiB 失败于 `max_allowed_packet`，不是列类型决定，也不是业务上限。
 
 ## 12. A / B / C 对照（本轮）
 
 | 标记 | 含义 | 本轮状态 |
 | --- | --- | --- |
 | A | 旧系统历史观察 | 已有：京东最大 257398 等（见历史证据 / 矩阵）。不是 B，不是 C |
-| B | V2 开发环境实测技术能力 | **方案已就绪，实测未做**。仅有 LOCAL 包变量与空库、驱动版本、堆配置缺失等前置证据 |
+| B | V2 开发环境实测技术能力 | 第 13 节有本机探针阶梯。最大匹配是 16 MiB，32 MiB 被包大小拒绝。这还不是 B 的最终值，也不是 C |
 | C | V2 业务需求上限 | 仍「暂不批准」 |
 
-三者不得混用。
+三者不得混用。A = 257398 只作为历史观测和本探针的一档载荷，不推导 C。
+
+## 13. 本机 DEV_ONLY 探针实测（2026-11-30）
+
+探针入口是 `DevOnlyRawPayloadProbe`。它不进入 `WorkerApplication`。只有 `MTX_RDP_DEV_PAYLOAD_PROBE=true` 且主机是回环地址、库名是 `mtx_rdp_dev_only` 时才会连接。公司地址 `192.168.1.50` 在设置对象里会被拒绝。
+
+变更前，保存和读回停在 JDBC 替身。MySQL 仍是规划中的。变更后增加本机探针，正式表仍然没有。
+
+```mermaid
+sequenceDiagram
+    participant Entry as DevOnlyRawPayloadProbe[新增]
+    participant Trip as RawPayloadRoundTrip[修改]
+    participant Store as MysqlRawPayloadStore[修改]
+    participant Db as 本机 MySQL mtx_rdp_dev_only[外部]
+
+    Entry->>Entry: 回环地址且探针开关打开
+    Entry->>Db: 创建 dev_only_raw_payload_probe
+    alt null
+        Entry->>Trip: null
+        Trip-->>Entry: 保存前拒绝
+    else 阶梯报文
+        Entry->>Trip: 基准副本
+        Trip->>Store: 另一份副本
+        Store->>Db: autoCommit=true 时插入并提交
+        Trip->>Store: 只有明确成功且连接可复用才读取
+        Trip-->>Entry: 长度、逐字节、SHA-256
+    end
+    Entry->>Db: 新连接删除探针表中的行
+```
+
+| 节点 | 模块 | 职责 |
+| --- | --- | --- |
+| DevOnlyRawPayloadProbe [新增] | app-worker | 本机阶梯、计时、堆采样和清理 |
+| DevOnlyRawPayloadProbeSettings [新增] | app-worker | 只接受回环地址和 DEV_ONLY 库 |
+| RawPayloadRoundTrip [修改] | app-worker | 明确失败也带回连接是否可复用 |
+| MysqlRawPayloadStore [修改] | platform-writer | 失败说明带上 SQLState、错误码和异常文本。事务规则不变 |
+| 本机 MySQL [外部] | 开发库 | 只写入探针表 |
+
+对既有 Kafka 消费、默认启动和正式表没有影响。
+
+探针表列是 `raw_payload_ref BINARY(16)` 与 `payload_bytes LONGBLOB`。`LONGBLOB` 只为了不让列类型先挡住阶梯。它不是正式列类型。16 MiB 载荷是 16777216 字节，大于 `MEDIUMBLOB` 的 16777215，这一档仍然匹配，所以这次失败不是 `MEDIUMBLOB` 上限。
+
+第二次实测，2026-11-30。服务器 `8.0.46`。Connector/J `9.7.0`。`@@session.max_allowed_packet=67108864`。Surefire 进程没有 `-Xmx`，`heapMaxBytes=4294967296`。这是测试进程的 ergonomics，不是 `scripts/start-local.sh` 里配置出的 Worker 堆。启动脚本本身也没有 `-Xmx`。
+
+| 阶梯 | 字节 | 结果 | SHA-256 | 耗时 | 堆 used 前 → 后 |
+| --- | --- | --- | --- | --- | --- |
+| null | — | 保存前拒绝 | — | — | — |
+| empty | 0 | 匹配 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` | 20 ms | 22871088 → 22871088 |
+| special-bytes | 10 | 匹配。含 `0xFF`、`0xFE`、`0x00` 和 UTF-8「订单」 | `f034a12cb0a9f870d521c611aa0197ae1026090674bb7e649590d811b6941451` | 9 ms | 22871088 → 22871088 |
+| small | 16 | 匹配 | `f8f570b68e289c806ebd61ec595837203af6102732ebe37d26ebb396da325e69` | 8 ms | 22871088 → 22871088 |
+| small-repeat | 16 | 匹配。摘要与 small 相同，引用不同 | 同上 | 5 ms | 22871088 → 22871088 |
+| historical-observed | 257398 | 匹配 | `d41d5220c72d826d312b0e4bd3f72a5cb1fcf98ebf0cdd6b0e6d1e81873d3980` | 123 ms | 22871088 → 24968240 |
+| 1mib | 1048576 | 匹配 | `042d84d3772b8cc9080a8f388c428c11d88f8566e5a38fda322fc8ea33492cfc` | 76 ms | 24968240 → 54328368 |
+| 4mib | 4194304 | 匹配 | `575f42009c28a230e4326c31b94954d2ec21c1a860cc14f40f045301c06eca45` | 537 ms | 54328368 → 138214448 |
+| 16mib | 16777216 | 匹配 | `f9be04180e771ba1d4a8a3acaa71d917e20fc0f87c1736c9e351b5a028d3fcbf` | 1338 ms | 138214448 → 266304144 |
+| 32mib | 33554432 | 保存失败，回滚完成 | `75f70fb5828f5ef1f98f142224ad27620b88f9fb684c720c1bc47162084d3663` | 501 ms | 266304144 → 633305744 |
+
+32 MiB 的异常文本是：`Packet for query is too large (67,108,988 > 67,108,864)`。`SQLState=S1000`，错误码 `0`。结果类型是明确失败，不是提交结果未知。清理前探针表有 8 行，说明这一档没有留下半成品。清理后 0 行。
+
+67,108,988 比 32 MiB 的两倍多 124 字节。JDBC URL 没有打开 `useServerPrepStmts`。Connector/J 在默认客户端预处理语句里会把 `setBytes` 编成十六进制字面量，报文长度约为原始字节的两倍。32 MiB 的两倍已经等于 `max_allowed_packet`，再加上语句开销就越过了服务器包限制。这次没有改包大小，也没有改成服务端预处理语句。
+
+因此这次能分开的界限是：
+
+| 界限 | 这次看到的事实 | 是不是 B |
+| --- | --- | --- |
+| 列类型理论上限 | 探针列是 `LONGBLOB`。16 MiB 已超过 `MEDIUMBLOB` 仍成功 | 不是正式列类型 |
+| `max_allowed_packet` | 67108864。32 MiB 原始字节编码后的包是 67108988，被拒绝 | 不是 B |
+| Connector/J | 9.7.0，默认 URL。16 MiB 通过，32 MiB 在客户端组包时被拒 | 这条 URL 下的传输界限落在两者之间 |
+| JVM 堆 | 测试进程最大堆 4 GiB，32 MiB 失败时 used 约 604 MiB，不是 OOM | 不是已配置的 Worker 堆 |
+| 完整保存和读回 | 这一次最大匹配是 16777216 字节 | 只属于这次探针，不写成 B 或 C |
+
+堆数字是 `MemoryMXBean` 的 used 采样，不是峰值。引用每次运行都不同。上表的 SHA-256 由固定字节模式决定，两次运行一致。
+
+默认构建不设置 `MTX_RDP_DEV_PAYLOAD_PROBE`，所以 `DevOnlyRawPayloadProbeLiveTest` 会被跳过，不连接数据库。

@@ -82,6 +82,18 @@ class RawPayloadRoundTripTest {
     }
 
     @Test
+    void saveFailureKeepsConnectionDiscardFlag() {
+        MemoryStore store = new MemoryStore().saveResult(
+                RawPayloadSaveResult.definiteFailure("未能开始本次保存事务", false));
+
+        RawPayloadRoundTripResult.SaveFailed failed = assertInstanceOf(
+                RawPayloadRoundTripResult.SaveFailed.class, new RawPayloadRoundTrip().check(new byte[] {1}, store));
+
+        assertEquals(false, failed.connectionReusable());
+        assertEquals(0, store.reads);
+    }
+
+    @Test
     void doesNotReadWhenConnectionMustBeDiscarded() {
         MemoryStore store = new MemoryStore().saveResult(
                 RawPayloadSaveResult.accepted(RawPayloadRef.generate(), false));

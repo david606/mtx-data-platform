@@ -23,7 +23,11 @@ public sealed interface RawPayloadRoundTripResult
     }
 
     static RawPayloadRoundTripResult saveFailed(String detail) {
-        return new SaveFailed(detail);
+        return saveFailed(detail, true);
+    }
+
+    static RawPayloadRoundTripResult saveFailed(String detail, boolean connectionReusable) {
+        return new SaveFailed(detail, connectionReusable);
     }
 
     static RawPayloadRoundTripResult commitUnknown(String detail) {
@@ -58,7 +62,7 @@ public sealed interface RawPayloadRoundTripResult
         }
     }
 
-    record SaveFailed(String detail) implements RawPayloadRoundTripResult {
+    record SaveFailed(String detail, boolean connectionReusable) implements RawPayloadRoundTripResult {
 
         public SaveFailed {
             requireDetail(detail);

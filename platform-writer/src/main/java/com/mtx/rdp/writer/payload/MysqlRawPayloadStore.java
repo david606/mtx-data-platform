@@ -65,7 +65,7 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
         try {
             autoCommit = connection.getAutoCommit();
         } catch (SQLException exception) {
-            return discard("无法读取连接事务状态，连接不可继续复用");
+            return discard(describe("无法读取连接事务状态，连接不可继续复用", exception));
         }
         if (!autoCommit) {
             return RawPayloadSaveResult.definiteFailure("连接已有未提交事务，本次保存不接管");
@@ -73,7 +73,7 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
         try {
             connection.setAutoCommit(false);
         } catch (SQLException exception) {
-            return discard("未能开始本次保存事务，连接不可继续复用");
+            return discard(describe("未能开始本次保存事务，连接不可继续复用", exception));
         }
         WriteStep written = insert(reference, referenceBytes, body);
         if (written instanceof WriteStep.Uncertain uncertain) {
@@ -85,7 +85,8 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
         try {
             connection.commit();
         } catch (SQLException exception) {
-            return RawPayloadSaveResult.commitUnknown("提交结果未知，连接不可继续复用");
+            return RawPayloadSaveResult.commitUnknown(
+                    describe("提交结果未知，连接不可继续复用", exception));
         }
         return finishAccepted(reference);
     }
@@ -130,7 +131,7 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
             }
             return new WriteStep.Wrote(reference);
         } catch (SQLException exception) {
-            return rollbackAfterWriteFailure("保存失败");
+            return rollbackAfterWriteFailure(describe("保存失败", exception));
         }
     }
 
@@ -139,7 +140,7 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
             connection.rollback();
             return new WriteStep.RolledBack(detail);
         } catch (SQLException exception) {
-            return new WriteStep.Uncertain("回滚失败，提交结果未知，连接不可继续复用");
+            return new WriteStep.Uncertain(describe("回滚失败，提交结果未知，连接不可继续复用", exception));
         }
     }
 
@@ -168,6 +169,31 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
 
     private static RawPayloadSaveResult discard(String detail) {
         return RawPayloadSaveResult.definiteFailure(detail, false);
+    }
+
+    private static String describe(String detail, SQLException exception) {
+        String state = exception.getSQLState();
+        if (state == null || state.isBlank()) {
+            state = "无";
+        }
+        String text = exceptionText(exception);
+        String described = detail + "，SQLState=" + state + "，错误码=" + exception.getErrorCode();
+        if (text.isEmpty()) {
+            return described;
+        }
+        return described + "，" + text;
+    }
+
+    private static String exceptionText(Throwable exception) {
+        String message = exception.getMessage();
+        if ((message == null || message.isBlank()) && exception.getCause() != null) {
+            message = exception.getCause().getMessage();
+        }
+        if (message == null || message.isBlank()) {
+            return "";
+        }
+        String compact = message.replaceAll("\\s+", " ").trim();
+        return compact.length() <= 180 ? compact : compact.substring(0, 180);
     }
 
     private sealed interface WriteStep permits WriteStep.Wrote, WriteStep.RolledBack, WriteStep.Uncertain {
