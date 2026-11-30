@@ -1,0 +1,422 @@
+package com.mtx.rdp.writer.exec;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mtx.rdp.core.exec.ExecClaimResult;
+import com.mtx.rdp.core.exec.ExecCompleteResult;
+import com.mtx.rdp.core.exec.ExecCompletion;
+import com.mtx.rdp.core.exec.ExecCreateResult;
+import com.mtx.rdp.core.exec.ExecTaskDraft;
+import com.mtx.rdp.core.exec.ExecTaskStatus;
+import com.mtx.rdp.core.payload.RawPayloadRef;
+import com.mtx.rdp.core.pipeline.PipelineOutcome;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class DevOnlyExecTaskStoreTest {
+
+    private static final Instant MOMENT = Instant.parse("2026-11-30T12:00:00Z");
+
+    @Test
+    void statementsUseQualifiedNamesAndDoNotRewriteConflicts() {
+        for (String sql : List.of(
+                DevOnlyExecSql.SELECT_BY_REQUEST_KEY,
+                DevOnlyExecSql.INSERT_TASK,
+                DevOnlyExecSql.LOCK_PENDING,
+                DevOnlyExecSql.SELECT_PAYLOAD_REF,
+                DevOnlyExecSql.MARK_RUNNING,
+                DevOnlyExecSql.INSERT_ATTEMPT,
+                DevOnlyExecSql.COMPLETE_TASK,
+                DevOnlyExecSql.COMPLETE_ATTEMPT)) {
+            assertTrue(sql.contains("mtx_rdp_dev_only.dev_only_exec_"));
+            assertFalse(sql.contains("USE "));
+            assertFalse(sql.contains("ON DUPLICATE KEY UPDATE"));
+        }
+    }
+
+    @Test
+    void alreadyOpenTransactionIsLeftUntouched() {
+        Script script = new Script();
+        script.autoCommit = false;
+        DevOnlyExecTaskStore store = new DevOnlyExecTaskStore(connection(script));
+
+        ExecCreateResult created = store.create(
+                new ExecTaskDraft("Key-A", "sync", RawPayloadRef.generate()), MOMENT);
+        ExecClaimResult claimed = store.claim(worker(), MOMENT);
+        ExecCompleteResult completed = store.complete(completion());
+
+        assertInstanceOf(ExecCreateResult.DefiniteFailure.class, created);
+        assertInstanceOf(ExecClaimResult.DefiniteFailure.class, claimed);
+        assertInstanceOf(ExecCompleteResult.DefiniteFailure.class, completed);
+        assertTrue(created.connectionReusable());
+        assertTrue(claimed.connectionReusable());
+        assertTrue(completed.connectionReusable());
+        assertEquals(0, script.sql.size());
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertFalse(script.closed);
+    }
+
+    @Test
+    void createReturnsExistingWhenParametersMatch() {
+        Script script = new Script();
+        RawPayloadRef reference = RawPayloadRef.generate();
+        script.storedTaskId = RawPayloadRef.generate().toBytes();
+        script.storedType = "sync";
+        script.storedRef = reference.toBytes();
+        ExecTaskDraft draft = new ExecTaskDraft("Key-A ", "sync", reference);
+
+        ExecCreateResult result = new DevOnlyExecTaskStore(connection(script)).create(draft, MOMENT);
+
+        ExecCreateResult.Existing existing = assertInstanceOf(ExecCreateResult.Existing.class, result);
+        assertEquals("Key-A ", existing.task().requestKey());
+        assertEquals(0, script.inserts);
+        assertEquals(List.of(DevOnlyExecSql.SELECT_BY_REQUEST_KEY), script.sql);
+        assertEquals("Key-A ", script.boundStrings.get(0));
+    }
+
+    @Test
+    void createConflictsWhenStoredParametersDiffer() {
+        Script script = new Script();
+        script.storedTaskId = RawPayloadRef.generate().toBytes();
+        script.storedType = "sync";
+        script.storedRef = RawPayloadRef.generate().toBytes();
+
+        ExecCreateResult result = new DevOnlyExecTaskStore(connection(script)).create(
+                new ExecTaskDraft("Key-A", "other", RawPayloadRef.fromBytes(script.storedRef)), MOMENT);
+
+        assertInstanceOf(ExecCreateResult.Conflict.class, result);
+        assertEquals(0, script.inserts);
+    }
+
+    @Test
+    void duplicateKeyReadsCommittedRowAndDoesNotTreatItAsBlindSuccess() {
+        Script script = new Script();
+        script.duplicateInsert = true;
+        script.storedTaskId = RawPayloadRef.generate().toBytes();
+        script.storedType = "sync";
+        script.storedRef = RawPayloadRef.generate().toBytes();
+        ExecTaskDraft draft = new ExecTaskDraft("Key-A", "sync", RawPayloadRef.generate());
+
+        ExecCreateResult result = new DevOnlyExecTaskStore(connection(script)).create(draft, MOMENT);
+
+        assertInstanceOf(ExecCreateResult.Conflict.class, result);
+        assertEquals(2, script.sql.stream().filter(sql -> sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)).count());
+        assertEquals(1, script.inserts);
+        assertEquals(1, script.commits);
+    }
+
+    @Test
+    void duplicateKeyWithoutCommittedRowIsNotSuccess() {
+        Script script = new Script();
+        script.duplicateInsert = true;
+
+        ExecCreateResult result = new DevOnlyExecTaskStore(connection(script)).create(
+                new ExecTaskDraft("Key-A", "sync", RawPayloadRef.generate()), MOMENT);
+
+        assertInstanceOf(ExecCreateResult.DefiniteFailure.class, result);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+    }
+
+    @Test
+    void claimUsesLockUpdateAndAttemptInOneTransaction() {
+        Script script = pendingScript();
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.Claimed.class, result);
+        assertEquals(List.of(
+                DevOnlyExecSql.LOCK_PENDING,
+                DevOnlyExecSql.SELECT_PAYLOAD_REF,
+                DevOnlyExecSql.MARK_RUNNING,
+                DevOnlyExecSql.INSERT_ATTEMPT), script.sql);
+        assertEquals(1, script.commits);
+        assertEquals(0, script.rollbacks);
+    }
+
+    @Test
+    void claimUpdateCountRollsBackBeforeAttemptInsert() {
+        Script script = pendingScript();
+        script.claimUpdateCount = 0;
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.DefiniteFailure.class, result);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.equals(DevOnlyExecSql.INSERT_ATTEMPT)));
+    }
+
+    @Test
+    void attemptInsertFailureRollsBack() {
+        Script script = pendingScript();
+        script.attemptInsertFailure = new SQLException("insert attempt failed");
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.DefiniteFailure.class, result);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+    }
+
+    @Test
+    void claimCommitFailureClosesConnectionAndStops() {
+        Script script = pendingScript();
+        script.commitFailure = new SQLException("commit failed");
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.CommitUnknown.class, result);
+        assertEquals(0, script.rollbacks);
+        assertTrue(script.closed);
+        assertEquals("close", script.calls.get(script.calls.size() - 1));
+        assertEquals(4, script.sql.size());
+    }
+
+    @Test
+    void completeTaskCountRollsBackBeforeAttemptUpdate() {
+        Script script = new Script();
+        script.taskCompleteCount = 0;
+
+        ExecCompleteResult result = new DevOnlyExecTaskStore(connection(script)).complete(completion());
+
+        assertInstanceOf(ExecCompleteResult.DefiniteFailure.class, result);
+        assertEquals(List.of(DevOnlyExecSql.COMPLETE_TASK), script.sql);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+    }
+
+    @Test
+    void completeRollsBackWhenAttemptCountIsNotOne() {
+        Script script = new Script();
+
+        ExecCompleteResult result = new DevOnlyExecTaskStore(connection(script)).complete(completion());
+        script.attemptCompleteCount = 0;
+        ExecCompleteResult rejected = new DevOnlyExecTaskStore(connection(script)).complete(completion());
+
+        assertInstanceOf(ExecCompleteResult.Completed.class, result);
+        assertInstanceOf(ExecCompleteResult.DefiniteFailure.class, rejected);
+        assertEquals(1, script.rollbacks);
+        assertEquals(1, script.commits);
+        assertEquals(2, script.sql.stream().filter(sql -> sql.equals(DevOnlyExecSql.COMPLETE_ATTEMPT)).count());
+    }
+
+    @Test
+    void completeCommitFailureDoesNotIssueAnotherUpdate() {
+        Script script = new Script();
+        script.commitFailure = new SQLException("commit failed");
+
+        ExecCompleteResult result = new DevOnlyExecTaskStore(connection(script)).complete(completion());
+
+        assertInstanceOf(ExecCompleteResult.CommitUnknown.class, result);
+        assertEquals(List.of(DevOnlyExecSql.COMPLETE_TASK, DevOnlyExecSql.COMPLETE_ATTEMPT), script.sql);
+        assertEquals(0, script.rollbacks);
+        assertTrue(script.closed);
+    }
+
+    private static Script pendingScript() {
+        Script script = new Script();
+        script.pendingTaskId = RawPayloadRef.generate().toBytes();
+        script.pendingRef = RawPayloadRef.generate().toBytes();
+        return script;
+    }
+
+    private static ExecCompletion completion() {
+        return new ExecCompletion(
+                RawPayloadRef.generate(),
+                worker(),
+                ExecTaskStatus.FAILED,
+                "PAYLOAD_READ",
+                "按引用读取失败",
+                null,
+                null,
+                null,
+                MOMENT);
+    }
+
+    private static String worker() {
+        return "00112233-4455-4677-8899-aabbccddeeff";
+    }
+
+    private static Connection connection(Script script) {
+        InvocationHandler handler = (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) {
+                return objectCall(proxy, method.getName(), args);
+            }
+            return switch (method.getName()) {
+                case "getAutoCommit" -> script.autoCommit;
+                case "setAutoCommit" -> {
+                    script.autoCommit = (Boolean) args[0];
+                    yield null;
+                }
+                case "prepareStatement" -> statement(script, (String) args[0]);
+                case "commit" -> {
+                    script.calls.add("commit");
+                    script.commits++;
+                    if (script.commitFailure != null) {
+                        throw script.commitFailure;
+                    }
+                    yield null;
+                }
+                case "rollback" -> {
+                    script.calls.add("rollback");
+                    script.rollbacks++;
+                    yield null;
+                }
+                case "close" -> {
+                    script.calls.add("close");
+                    script.closed = true;
+                    yield null;
+                }
+                default -> throw new UnsupportedOperationException(method.getName());
+            };
+        };
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, handler);
+    }
+
+    private static PreparedStatement statement(Script script, String sql) {
+        script.sql.add(sql);
+        if (sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)) {
+            script.requestReads++;
+        }
+        List<Object> bound = new ArrayList<>();
+        InvocationHandler handler = (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) {
+                return objectCall(proxy, method.getName(), args);
+            }
+            return switch (method.getName()) {
+                case "setString", "setBytes", "setTimestamp", "setInt", "setNull" -> {
+                    bound.add(args[1]);
+                    script.boundStrings.add(String.valueOf(args[1]));
+                    if (args[1] instanceof String text && sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)) {
+                        script.requestKey = text;
+                    }
+                    if (args[1] instanceof Timestamp timestamp) {
+                        script.boundTimestamp = timestamp;
+                    }
+                    yield null;
+                }
+                case "executeUpdate" -> updateCount(script, sql);
+                case "executeQuery" -> query(script, sql);
+                case "close" -> null;
+                default -> throw new UnsupportedOperationException(method.getName());
+            };
+        };
+        return (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(), new Class<?>[] {PreparedStatement.class}, handler);
+    }
+
+    private static int updateCount(Script script, String sql) throws SQLException {
+        if (sql.equals(DevOnlyExecSql.INSERT_TASK)) {
+            script.inserts++;
+            if (script.duplicateInsert) {
+                throw new SQLException("duplicate", "23000", DevOnlyExecSql.DUPLICATE_KEY);
+            }
+            return 1;
+        }
+        if (sql.equals(DevOnlyExecSql.INSERT_ATTEMPT)) {
+            if (script.attemptInsertFailure != null) {
+                throw script.attemptInsertFailure;
+            }
+            return 1;
+        }
+        if (sql.equals(DevOnlyExecSql.MARK_RUNNING)) {
+            return script.claimUpdateCount;
+        }
+        if (sql.equals(DevOnlyExecSql.COMPLETE_TASK)) {
+            return script.taskCompleteCount;
+        }
+        if (sql.equals(DevOnlyExecSql.COMPLETE_ATTEMPT)) {
+            return script.attemptCompleteCount;
+        }
+        throw new UnsupportedOperationException(sql);
+    }
+
+    private static ResultSet query(Script script, String sql) {
+        boolean requestHit = !sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)
+                || (script.duplicateInsert
+                        ? script.requestReads > 1 && script.storedTaskId != null
+                        : script.storedTaskId != null);
+        boolean hit = sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY) && requestHit
+                || sql.equals(DevOnlyExecSql.LOCK_PENDING) && script.pendingTaskId != null
+                || sql.equals(DevOnlyExecSql.SELECT_PAYLOAD_REF) && script.pendingRef != null;
+        boolean[] consumed = new boolean[1];
+        InvocationHandler handler = (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) {
+                return objectCall(proxy, method.getName(), args);
+            }
+            return switch (method.getName()) {
+                case "next" -> {
+                    if (!hit || consumed[0]) {
+                        yield false;
+                    }
+                    consumed[0] = true;
+                    yield true;
+                }
+                case "getBytes" -> {
+                    int column = (Integer) args[0];
+                    if (sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)) {
+                        yield column == 1 ? script.storedTaskId : script.storedRef;
+                    }
+                    if (sql.equals(DevOnlyExecSql.LOCK_PENDING)) {
+                        yield script.pendingTaskId;
+                    }
+                    yield script.pendingRef;
+                }
+                case "getString" -> script.storedType;
+                case "close" -> null;
+                default -> throw new UnsupportedOperationException(method.getName());
+            };
+        };
+        return (ResultSet) Proxy.newProxyInstance(
+                ResultSet.class.getClassLoader(), new Class<?>[] {ResultSet.class}, handler);
+    }
+
+    private static Object objectCall(Object proxy, String name, Object[] args) {
+        return switch (name) {
+            case "toString" -> "fake-jdbc";
+            case "hashCode" -> System.identityHashCode(proxy);
+            case "equals" -> proxy == args[0];
+            default -> throw new UnsupportedOperationException(name);
+        };
+    }
+
+    private static final class Script {
+        private final List<String> sql = new ArrayList<>();
+        private final List<String> calls = new ArrayList<>();
+        private final List<String> boundStrings = new ArrayList<>();
+        private int requestReads;
+        private boolean autoCommit = true;
+        private int inserts;
+        private int commits;
+        private int rollbacks;
+        private boolean closed;
+        private boolean duplicateInsert;
+        private int claimUpdateCount = 1;
+        private int taskCompleteCount = 1;
+        private int attemptCompleteCount = 1;
+        private SQLException attemptInsertFailure;
+        private SQLException commitFailure;
+        private byte[] storedTaskId;
+        private String storedType;
+        private byte[] storedRef;
+        private byte[] pendingTaskId;
+        private byte[] pendingRef;
+        private String requestKey;
+        private Timestamp boundTimestamp;
+    }
+}

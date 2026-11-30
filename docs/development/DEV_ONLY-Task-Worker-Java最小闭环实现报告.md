@@ -1,0 +1,273 @@
+# DEV_ONLY Task / Worker Java 最小闭环实现报告
+
+- 记录时间：2026-11-30 20:16 +0800
+- 工作区基线：`b9eeaff`（`docs(task): 记录 DEV_ONLY 任务表的建表与结构验收`）
+- 设计基线：[DEV_ONLY-Task-Worker本机闭环设计与DDL草案.md](DEV_ONLY-Task-Worker本机闭环设计与DDL草案.md)
+- 建表验收：[DEV_ONLY-Task-Worker建表执行与结构验收报告.md](DEV_ONLY-Task-Worker建表执行与结构验收报告.md)
+- 结论：Java 最小闭环已可编译，相关单元测试已通过。本轮没有连接真实数据库，没有启动 Worker，没有执行真实 Pipeline
+
+本次实现不是正式 Worker 执行权 ADR，也不是本机运行验收。
+
+## 1. 实现映射
+
+| 目标职责 | 现有能力 | 实现模块 | 复用或新增 |
+| --- | --- | --- | --- |
+| Task 契约 | 仓库里没有 Task 状态、请求键和完成结果类型 | `platform-core` | 新增 |
+| Task 创建比较 | 没有创建幂等比较 | `platform-core` | 新增。比较留在内存，JDBC 留在 Writer |
+| Task / Attempt 持久化 | 没有这两张表的 JDBC，也没有 MyBatis-Plus、DataSource 或事务管理器。`MysqlRawPayloadStore` 已有“仅在自动提交时自管事务、提交抛错即关闭连接”的写法 | `platform-writer` | 新增 `DevOnlyExecTaskStore`。沿用调用方传入的单连接，不新建连接池或事务管理器 |
+| 原文读取 | `RawPayloadStore` 与 `MysqlRawPayloadStore` 按 `RawPayloadRef.toBytes()` 读取 | `platform-writer` | 复用。Worker 只调用接口，不改原文表 |
+| Pipeline 调用 | `SinglePassPipeline` 四阶段已经存在 | `platform-pipeline` | 复用。本轮没有改 Pipeline |
+| Worker 执行 | `WorkerApplication` 只启动 Spring 上下文，不领取任务 | `app-worker` | 新增协调器和启动保护。没有注册为 Spring Bean |
+
+根 POM 仍是十个模块：`platform-common`、`platform-core`、`platform-messaging`、`platform-connector`、`platform-transform`、`platform-quality`、`platform-writer`、`platform-pipeline`、`app-admin`、`app-worker`。
+
+## 2. 新增文件
+
+`platform-core`：
+
+- `ExecTaskStatus`
+- `ExecTaskDraft`
+- `ExecTaskIdempotency`
+- `ExecTaskIdentity`
+- `ExecCreateResult`
+- `ExecClaimResult`
+- `ExecCompletion`
+- `ExecCompleteResult`
+- 测试 `ExecTaskContractTest`
+
+`platform-writer`：
+
+- `DevOnlyExecSql`
+- `DevOnlyExecTaskStore`
+- 测试 `DevOnlyExecTaskStoreTest`
+
+`app-worker`：
+
+- `DevOnlyExecWorkerId`
+- `DevOnlyExecLaunchGuard`
+- `DevOnlyExecWorker`
+- `DevOnlyExecRunResult`
+- `PayloadDigestCheck`
+- `PayloadDigestExpectation`
+- `PayloadSha256`
+- 测试 `DevOnlyExecLaunchGuardTest`、`DevOnlyExecWorkerTest`
+
+没有修改 `WorkerApplication`、模块 POM、设计文档、建表报告或已建表结构。全部新增文件当前未暂存、未提交。
+
+## 3. 时序
+
+### 3.1 变更前
+
+变更前没有 Task 领取链路。`WorkerApplication` 启动 Spring 上下文。Kafka 消费和 SC-1 原文存储各自存在，没有接到 Task / Attempt。
+
+```mermaid
+sequenceDiagram
+    participant Process as 进程 [外部]
+    participant App as WorkerApplication [复用]
+    participant Kafka as Kafka 消费链路 [复用]
+    participant Payload as RawPayloadStore [复用]
+    Process->>App: main 启动上下文
+    Note over App,Kafka: 既有消费链路独立存在
+    Note over Payload: 原文存储可按引用读取，没有 Task 调用方
+```
+
+### 3.2 变更后
+
+调用方必须先通过启动保护，再显式调用 `runOnce`。本轮没有提供会打开数据库的 `main`。
+
+```mermaid
+sequenceDiagram
+    participant Caller as 显式调用方 [外部]
+    participant Guard as DevOnlyExecLaunchGuard [新增]
+    participant Worker as DevOnlyExecWorker [新增]
+    participant Store as DevOnlyExecTaskStore [新增]
+    participant Db as MySQL mtx_rdp_dev_only [外部]
+    participant Payload as RawPayloadStore [复用]
+    participant Pipe as SinglePassPipeline [复用]
+    Caller->>Guard: placement、scope、主机、端口、库名
+    alt 保护拒绝
+        Guard-->>Caller: 不允许执行
+    else 保护允许
+        Caller->>Worker: runOnce
+        Worker->>Store: claim
+        Store->>Db: SELECT FOR UPDATE SKIP LOCKED
+        Store->>Db: SELECT raw_payload_ref
+        Store->>Db: UPDATE RUNNING
+        Store->>Db: INSERT Attempt
+        Store->>Db: commit
+        alt 提交结果未知
+            Store-->>Worker: CommitUnknown，连接关闭
+            Worker-->>Caller: 不读原文，不调用 Pipeline
+        else 提交成功且领到任务
+            Worker->>Payload: read(RawPayloadRef)
+            alt 读取失败或摘要不一致
+                Worker->>Store: complete FAILED，pipeline_outcome 为空
+            else 摘要一致
+                Worker->>Pipe: execute
+                Pipe-->>Worker: 实际 PipelineOutcome
+                Worker->>Store: complete，写入该结果
+            end
+            Store->>Db: 条件更新 Task 与 Attempt 后 commit
+        end
+    end
+```
+
+### 3.3 节点清单
+
+| 节点 | 状态 | 模块 | 职责 |
+| --- | --- | --- | --- |
+| 显式调用方 | [外部] | 未选定 | 本轮没有 Spring 启动入口。后续验收时由单独授权的调用方传入连接和预期摘要 |
+| `DevOnlyExecLaunchGuard` | [新增] | `app-worker` | 判断显式启用、`LOCAL`、`DEV_ONLY`、回环地址、3306、`mtx_rdp_dev_only` |
+| `DevOnlyExecWorker` | [新增] | `app-worker` | 一次领取、读原文、校验摘要、调用 Pipeline、完成 |
+| `DevOnlyExecTaskStore` | [新增] | `platform-writer` | 创建、领取、完成的 JDBC 与事务 |
+| Task 契约类型 | [新增] | `platform-core` | 状态、请求键、创建比较、领取和完成结果 |
+| MySQL 两张执行表 | [外部] | 已建表 | `dev_only_exec_task`、`dev_only_exec_attempt` |
+| `RawPayloadStore` | [复用] | `platform-writer` 实现，`platform-core` 接口 | 按引用读取原文 |
+| `SinglePassPipeline` | [复用] | `platform-pipeline` | 既有四阶段 |
+| `WorkerApplication` | [复用] | `app-worker` | 启动行为不变 |
+
+对既有链路没有影响。`WorkerApplication`、Kafka 消费、`app-admin`、原文表和 Pipeline 四阶段都没有改调用关系。
+
+## 4. 契约与持久化
+
+状态只有 `PENDING`、`RUNNING`、`SUCCEEDED`、`FAILED`。允许的流转是 `PENDING → RUNNING`、`RUNNING → SUCCEEDED`、`RUNNING → FAILED`。`ExecCompletion` 只接受后两种终态。
+
+`request_key` 用 `String.equals`。`ExecTaskDraft` 不 trim、不转小写、不做 Unicode 规范化。`Key-A`、`key-a` 和带尾随空格的 `Key-A ` 互不相同。创建比较只看 `task_type` 与 `raw_payload_ref`。相同键且参数一致返回已有任务；参数不同返回冲突。唯一键冲突按错误码 `1062` 或 SQLState `23000` 识别后，再读已提交行并比较。没有读到行时返回明确失败。SQL 不使用 `ON DUPLICATE KEY UPDATE`。
+
+标识字节使用 `RawPayloadRef.toBytes()`。`worker_id` 在每个 `DevOnlyExecWorker` 实例构造时用 `UUID.randomUUID().toString()` 生成一次，同实例内的线程共用这一文本。
+
+领取事务顺序：
+
+1. `SELECT task_id ... ORDER BY created_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED`
+2. 按锁定的 `task_id` 读取 `raw_payload_ref`。锁定语句只返回 `task_id`，这一条是同事务内的补充读取
+3. 条件更新为 `RUNNING`，影响行数必须是 1，否则回滚且不插入 Attempt
+4. 插入一条未完成 Attempt，影响行数必须是 1，否则回滚
+5. `commit()` 正常返回后，调用方才可以执行 Pipeline
+
+没有 `PENDING` 时提交空事务并返回未领到。
+
+完成事务在同一连接中先按 `task_id + RUNNING + worker_id` 更新 Task，再按 `task_id + worker_id + finished_at IS NULL + outcome IS NULL` 更新 Attempt。任一条影响行数不是 1，整笔回滚。成功时 `pipeline_outcome` 只能是实际的 `SUCCEEDED`。读取失败和摘要失败写 `FAILED`，`pipeline_outcome` 为 SQL `NULL`。Pipeline 失败时，失败分类和 `pipeline_outcome` 都是实际 `PipelineOutcome.name()`。
+
+全部语句使用 `mtx_rdp_dev_only.dev_only_exec_task` 或 `mtx_rdp_dev_only.dev_only_exec_attempt`。语句中没有 `USE`。
+
+## 5. 持久化框架与显式 SQL
+
+2026-11-30 核对当前仓库后，没有可复用的统一持久化设施：
+
+| 设施 | 核对结果 |
+| --- | --- |
+| MyBatis-Plus | 根 POM `dependencyManagement` 登记 `mybatis-plus-spring-boot3-starter` 3.5.18.1。没有任何模块把它写入 `dependencies`。没有 Mapper、SqlSession 或 BaseMapper |
+| DataSource / 连接池 | `app-admin` 与 `app-worker` 的 `application.yml` 没有数据源配置。业务代码没有 Spring `DataSource` |
+| JdbcTemplate | 全仓库没有使用 |
+| 事务管理器 | 没有 `PlatformTransactionManager`、`TransactionTemplate` 或 `@Transactional` |
+| 现有 JDBC | `MysqlRawPayloadStore` 使用调用方传入的 `Connection`。DEV_ONLY 探针和 `DevOnlyMysqlStore` 直接使用 `DriverManager`，各自打开连接，没有公共事务管理器 |
+| Core 约束 | `platform-core` 的 Enforcer 禁止 `org.mybatis` 与 `com.baomidou` |
+
+因此本轮没有把 MyBatis-Plus 或 Spring JDBC 加入类路径，也没有新建连接池或第二套事务管理器。引入它们才是第一套持久化框架，超出本轮范围。
+
+| 操作 | 实现方式 | 原因 |
+| --- | --- | --- |
+| 按请求键查询、创建任务、读取原文引用、插入 Attempt | 显式 SQL | 这些语句必须和领取或完成处在同一条连接的同一事务里。当前没有 MyBatis-Plus 会话可以承载它们 |
+| `SELECT ... FOR UPDATE SKIP LOCKED` | 显式 SQL | 需要锁定顺序、跳过已锁行，并一次只领一条 |
+| 领取条件更新、完成条件更新 | 显式 SQL | 需要检查影响行数恰好为 1，不满足则整笔回滚 |
+| MyBatis-Plus 操作 | 无 | 类路径上没有该框架 |
+
+`DevOnlyExecTaskStore` 不调用 `DriverManager`，不创建连接。创建、领取和完成各自的语句都发生在调用方传入的同一条 `Connection` 上。连接已经处于非自动提交时，三个方法都返回明确失败，不执行 SQL，不提交，不回滚，也不另开连接。这样不会把调用方未提交的事务拆到另一条连接上。当前也没有事务管理器可供 MyBatis-Plus 和显式 SQL 共同加入。
+
+原子领取和提交边界由 `DevOnlyExecTaskStoreTest` 的进程内 JDBC 替身验证：语句顺序、影响行数不为 1 时回滚、Attempt 插入失败回滚、`commit()` 抛错后关闭连接且不再执行语句、已有事务不被接管。这些测试没有连接真实数据库。
+
+## 6. 未知提交结果
+
+事务只在 `getAutoCommit()` 为 true 时由本类开启。连接上已有未提交事务时直接拒绝，不回滚调用方事务。
+
+`commit()` 抛出 `SQLException` 时：
+
+- 领取：返回 `ExecClaimResult.CommitUnknown`，关闭连接。Worker 不读原文、不调用 Pipeline、不把任务写成 `FAILED`、不立即再领取
+- 完成：返回 `ExecCompleteResult.CommitUnknown`，关闭连接。Worker 不重放 Pipeline、不再次更新，也不把未知结果改写成 `SUCCEEDED` 或 `FAILED`
+- 回滚本身失败：同样返回未知提交并关闭连接
+
+关闭之后，`discardConnection()` 发现连接已标记关闭就直接返回。提交成功后如果恢复自动提交失败，结果仍然成立，但 `connectionReusable` 为 false。领取已经提交而连接不可复用时，Worker 不调用 Pipeline，也不自动把 `RUNNING` 改回去。
+
+## 7. 原文摘要与启动保护
+
+预期长度和 SHA-256 由 `PayloadDigestCheck` 按引用提供。两张执行表和 SC-1 原文表都没有这两列，所以本轮不新增列，也不把正文写入 Task 或 Attempt。预期缺失或与读回字节不一致时，写 `PAYLOAD_DIGEST`，不调用 Pipeline。读取异常、缺失或失败写 `PAYLOAD_READ`，说明固定为“按引用读取失败”，不带 SQL 或异常原文。
+
+`PAYLOAD_READ` 和 `PAYLOAD_DIGEST` 是本轮 DEV_ONLY 分类文本，不是已接受错误码。
+
+`DevOnlyExecLaunchGuard` 不是 Spring Bean，也不打开连接。默认 `explicitlyEnabled=false` 时拒绝。`COMPANY`、`PRODUCTION`、非 `DEV_ONLY`、非回环主机、非 3306、非 `mtx_rdp_dev_only` 都拒绝。`127.0.0.1`、`localhost`、`::1` 在其余条件满足时允许。`DevOnlyExecWorker` 与保护类都没有 Spring 注解，组件扫描不会创建它们。`WorkerApplication` 的默认启动仍只加载既有上下文。
+
+停机后 `runOnce` 不再领取。已经完成本次 `claim` 并进入执行的任务，仍按本次结果完成。重启不扫描 `RUNNING`，不重领，不重放。
+
+空原文和非 UTF-8 原文在摘要通过后仍交给现有 Pipeline。长度为 0 的合法摘要会进入 Pipeline，并按现有规则得到 `INPUT_REJECTED`。
+
+## 8. 测试与依赖
+
+命令：
+
+```bash
+./mvnw -B -pl platform-core,platform-writer,app-worker -am test
+```
+
+结束时间：2026-11-30 20:16:01 +0800。结果：`BUILD SUCCESS`，总耗时 42.686 秒。
+
+| 模块 | Surefire 结果 |
+| --- | --- |
+| `platform-common` | 31 通过 |
+| `platform-core` | 25 通过，其中 `ExecTaskContractTest` 6 |
+| `platform-messaging` | 6 条中 5 通过、1 跳过 |
+| `platform-connector` | 12 通过 |
+| `platform-transform` | 5 通过 |
+| `platform-quality` | 3 通过 |
+| `platform-writer` | 40 通过，当时 `DevOnlyExecTaskStoreTest` 为 12 |
+| `platform-pipeline` | 18 通过 |
+| `app-worker` | 85 条中 84 通过、1 跳过，其中 `DevOnlyExecWorkerTest` 8、`DevOnlyExecLaunchGuardTest` 2 |
+
+跳过的两条是既有活体测试，本轮没有打开它们：
+
+- `DevOnlyKafkaLiveTest` 需要 `MTX_RDP_DEV_KAFKA_LIVE=true`
+- `DevOnlyRawPayloadProbeLiveTest` 需要 `MTX_RDP_DEV_PAYLOAD_PROBE=true`
+
+随后补了一条“已有事务不被接管”的测试，并单独重跑：
+
+```bash
+./mvnw -B -pl platform-writer -am test -Dsurefire.failIfNoSpecifiedTests=false -Dtest=DevOnlyExecTaskStoreTest
+```
+
+结束时间：2026-11-30 20:25:47 +0800。结果：`BUILD SUCCESS`。`DevOnlyExecTaskStoreTest` 13 通过，0 失败。这次没有重跑 `app-worker` 全量测试。
+
+JDBC 测试使用进程内 `Proxy` 替身。Worker 测试用 Mockito 替身替换存储和原文读取，Pipeline 使用真实 `SinglePassPipeline` 与桩阶段。测试没有连接 `127.0.0.1:3306`。
+
+`git diff --check` 退出码为 0。新增文件是未跟踪文件，已单独检查行尾空白，没有命中。`git diff --stat` 为空，因为没有已跟踪文件被修改。
+
+依赖检查命令：
+
+```bash
+./mvnw -B -pl platform-core,platform-writer,app-worker -am dependency:tree -Dincludes=com.mysql:mysql-connector-j,org.springframework:spring-jdbc,org.springframework.boot:spring-boot-starter-web,org.mybatis:mybatis
+```
+
+过滤结果里只有 `app-worker` 的既有 `com.mysql:mysql-connector-j:9.7.0`。`platform-core` 和 `platform-writer` 没有 MySQL 驱动、Spring JDBC、Web Starter 或 MyBatis。三个模块的 POM 都没有改动。
+
+没有执行全仓库 `./mvnw -B clean verify`，所以 `app-admin` 没有进入这次反应器测试。
+
+## 9. 未执行的真实数据库验收
+
+以下项目留到下一阶段单独授权后再做：
+
+- 创建真实 DEV_ONLY 任务行
+- 启动 Worker 并领取
+- 读取真实原文、校验摘要并执行 Pipeline
+- 核对 Task / Attempt 的 `RUNNING`、`SUCCEEDED`、`FAILED` 与 `pipeline_outcome`
+- 验证 `connectionTimeZone=UTC` 下的 `DATETIME(3)` 与会话时区 `SYSTEM/CST` 的写入结果
+- 并发 `SKIP LOCKED` 只领一条
+- 提交中断后的真实连接状态
+
+本轮没有执行 `INSERT`、`UPDATE`、`DELETE` 或 DDL。
+
+## 10. 尚存问题
+
+- 预期摘要不在表中。真实验收必须由调用方按 `raw_payload_ref` 提供 `PayloadDigestExpectation`。缺失预期会完成成 `FAILED`，不能当成跳过校验。
+- 领取 `commit()` 已成功但恢复自动提交失败时，任务可能停在 `RUNNING`。本实现不自动恢复、不重领、不重放。
+- 正式 Worker 执行权、租约和代次仍待单独 ADR。本实现不把 DEV_ONLY 单次执行升级为该模型。
+- SQLState `23000` 比错误码 `1062` 宽。非重复键的完整性错误也会走“再读已提交行”的路径；没有读到行时仍是明确失败，不会当成创建成功。
+- 启动保护是纯判断。它不会被默认启动调用。后续验收需要一个显式调用方，在保护通过后自己打开连接并调用 `runOnce`。
+- 普通单表读写仍是显式 SQL。工程没有 MyBatis-Plus 会话和统一事务管理器，本轮不新建这套设施。后续若要让普通读写进入 MyBatis-Plus，需要先有独立决策，并让显式 SQL 加入同一个事务管理器。

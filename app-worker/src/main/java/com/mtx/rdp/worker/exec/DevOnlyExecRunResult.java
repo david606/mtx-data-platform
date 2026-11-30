@@ -1,0 +1,30 @@
+package com.mtx.rdp.worker.exec;
+
+import com.mtx.rdp.core.pipeline.PipelineOutcome;
+
+/**
+ * 一次显式执行的结果。未知提交不是成功或失败终态。
+ */
+public record DevOnlyExecRunResult(Kind kind, String detail, PipelineOutcome pipelineOutcome, boolean pipelineInvoked) {
+
+    public enum Kind {
+        STOPPED,
+        IDLE,
+        CLAIM_COMMIT_UNKNOWN,
+        CLAIM_FAILED,
+        READ_FAILED,
+        DIGEST_FAILED,
+        PIPELINE_SUCCEEDED,
+        PIPELINE_FAILED,
+        COMPLETE_COMMIT_UNKNOWN
+    }
+
+    public DevOnlyExecRunResult {
+        if (detail == null || detail.isBlank()) {
+            throw new IllegalArgumentException("执行结果说明不能为空");
+        }
+        if (pipelineInvoked && pipelineOutcome == null && kind != Kind.COMPLETE_COMMIT_UNKNOWN) {
+            throw new IllegalArgumentException("已调用 Pipeline 时必须保留实际结果");
+        }
+    }
+}
