@@ -7,6 +7,7 @@ import com.mtx.rdp.core.pipeline.PipelineExecutionContext;
 import com.mtx.rdp.core.pipeline.PipelineExecutionResult;
 import com.mtx.rdp.core.pipeline.PipelineInput;
 import com.mtx.rdp.core.pipeline.PipelineOutcome;
+import com.mtx.rdp.core.pipeline.PipelineRun;
 import com.mtx.rdp.core.pipeline.QualityResult;
 import com.mtx.rdp.core.pipeline.QualityStage;
 import com.mtx.rdp.core.pipeline.TransformResult;
@@ -23,7 +24,7 @@ import com.mtx.rdp.core.pipeline.WriterStage;
  * 3. 任一阶段失败立即返回，不调用后续阶段，也不把异常当成成功。
  * </pre>
  */
-public final class SinglePassPipeline {
+public final class SinglePassPipeline implements PipelineRun {
 
     static final String INPUT_DETAIL = "输入缺少原始报文或来源";
 

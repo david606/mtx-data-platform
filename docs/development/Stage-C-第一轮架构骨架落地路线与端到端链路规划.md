@@ -4,7 +4,7 @@
 - 基线：`bb5004c30231`。第 1.1 节的代码基线是 `6fd2b41fc959fb8395be06eed363c73c9c913f21` 之后的本轮实现
 - 范围：第 1 节至第 10 节最初只读仓库。第 1.1 节对应当前代码，不关闭任何 IR，不修改已接受 ADR
 
-本文不重复 Stage A、Stage B 和 IR 调查。已有边界仍以 [Stage C 正式落地前实现边界与最小切片规划](Stage-C-正式落地前实现边界与最小切片规划.md) 为准。该文第 11 节仍写当时不开始 Stage C 正式代码。本文件不改那一节。除第 1.1 节已经实现的内存编排外，下面的路线仍是建议。
+本文不重复 Stage A、Stage B 和 IR 调查。已有边界仍以 [Stage C 正式落地前实现边界与最小切片规划](Stage-C-正式落地前实现边界与最小切片规划.md) 为准。该文第 11 节仍写当时不开始 Stage C 正式代码。本文件不改那一节。除第 1.1 节的内存编排和第 1.2 节的 Kafka 消费骨架外，下面的路线仍是建议。
 
 ## 1.1 单次内存编排实现进度（2026-11-30）
 
@@ -124,6 +124,81 @@ sequenceDiagram
 
 对既有 DEV_ONLY 链路没有影响。调用方可以在 `app-worker` 的测试里装配四个内存实现；默认启动不会执行它们。
 
+## 1.2 Kafka 消费骨架（2026-11-30）
+
+本轮只把 Kafka 原始 Value 接到第 1.1 节的单次编排。默认 `mtx.rdp.kafka.consumer.enabled=false`，`WorkerApplication` 启动不创建 Consumer，也不轮询。显式打开后仍没有后台循环，调用方要自己执行一次 `pollOnce`。拉取不调用 `commitSync` 或 `commitAsync`。内存 Writer 的回执不代表消息已经可靠保存。
+
+`DevOnlyRawMessageReceiver` 仍会在读到字节后提交测试位点。它不是这条正式链路。
+
+变更前，正式代码没有 Kafka Consumer。只有 DEV_ONLY 的发送和按位点读取。
+
+```mermaid
+sequenceDiagram
+    participant Main as DevOnlyChainMain [复用]
+    participant Recv as DevOnlyRawMessageReceiver [复用]
+    participant Kafka as Kafka [外部]
+
+    Main->>Recv: 测试 offset
+    Recv->>Kafka: assign 并读取
+    Recv->>Kafka: commitSync
+```
+
+变更后，成功时只形成消费处理结果，不提交 Offset。
+
+```mermaid
+sequenceDiagram
+    participant Poll as NonCommittingKafkaPoller [新增]
+    participant Kafka as Kafka [外部]
+    participant Work as WorkerKafkaConsumption [新增]
+    participant Handle as PipelineMessageHandler [新增]
+    participant Pipe as SinglePassPipeline [复用]
+
+    Work->>Poll: pollOnce
+    Poll->>Kafka: poll
+    Kafka-->>Poll: 原始 Value
+    Note over Poll,Kafka: 不提交 Offset
+    Poll-->>Handle: 字节副本和配置来源
+    Handle->>Pipe: PipelineInput
+    Pipe-->>Handle: SUCCEEDED
+    Handle-->>Work: PIPELINE_SUCCEEDED
+```
+
+Pipeline 失败、业务拒绝和适配异常同样不提交 Offset。
+
+```mermaid
+sequenceDiagram
+    participant Poll as NonCommittingKafkaPoller [新增]
+    participant Kafka as Kafka [外部]
+    participant Work as WorkerKafkaConsumption [新增]
+    participant Handle as PipelineMessageHandler [新增]
+    participant Pipe as SinglePassPipeline [复用]
+
+    Work->>Poll: pollOnce
+    Poll->>Kafka: poll
+    Kafka-->>Poll: 原始 Value
+    Poll-->>Handle: 字节副本
+    Handle->>Pipe: PipelineInput
+    Pipe-->>Handle: 拒绝或阶段失败
+    Handle-->>Work: PIPELINE_REJECTED 或 PIPELINE_FAILED
+    Note over Poll,Kafka: 不提交 Offset
+```
+
+空消息不进入 Pipeline，结果是 `INPUT_INVALID`。拉取抛出的异常记为 `ADAPTER_FAILED`。两条路径都不提交 Offset。
+
+节点清单：
+
+| 节点 | 状态 | 模块 | 职责 |
+| --- | --- | --- | --- |
+| `NonCommittingKafkaPoller` | 新增 | platform-messaging | 复制 Value，不提交 Offset |
+| `ConsumptionHandling` | 新增 | platform-core | 区分成功、拒绝、失败、适配异常和无效输入 |
+| `PipelineRun` | 新增 | platform-core | 单次编排入口 |
+| `PipelineMessageHandler` | 新增 | app-worker | 配置来源加原始字节，调用编排 |
+| `WorkerKafkaConsumption` | 新增 | app-worker | 一次拉取和结果汇总 |
+| `SinglePassPipeline` | 修改 | platform-pipeline | 实现 `PipelineRun`，阶段顺序不变 |
+| `DevOnlyRawMessageReceiver` | 复用 | platform-messaging | DEV_ONLY 读取和测试位点提交，未接入本链路 |
+
+对第 1.1 节的内存编排没有行为变化。默认启动不连接 Kafka。Offset 提交、重试、死信和原文持久化仍未实现。
+
 ## 1. 当前代码实现状态
 
 十个模块都在根 POM 的 `<modules>` 里。没有 `platform-persistence` 或 `platform-scheduler`。`platform-quality` 在第 1.1 节之后有最小结构检查，没有质量规则引擎。
@@ -132,14 +207,14 @@ sequenceDiagram
 | --- | --- | --- | --- | --- | --- |
 | `platform-common` | 无框架的公共类型 | `ApplicationRole`、`StartupChecklist`、`StartupReport`、`PlatformConfigurationException`、`RuntimeModeConfirmationParser` | 部分实现 | 没有报文、任务或金额类型 | 保持无 Spring。不把业务流程放进来 |
 | `platform-core` | 纯业务规则 | `ContractVersionUniqueness`。另有单次编排的阶段契约，见第 1.1 节 | 部分实现 | 没有金额观察、任务身份、执行权 | 复用已有解析。不在这里加 JDBC |
-| `platform-messaging` | Kafka 接入与消费 | `devonly` 包：`DevOnlyRawMessageSender`、`DevOnlyRawMessageReceiver`。POM 有 `kafka-clients` | DEV_ONLY 实现 | 没有消费组、正式 offset 规则 | 不把测试主题改成正式主题 |
+| `platform-messaging` | Kafka 接入与消费 | `devonly` 包仍是测试收发。另有 `NonCommittingKafkaPoller`，只拉取字节且不提交 Offset | 部分实现 | 没有正式 Offset 提交、重试或死信 | 不把 DEV_ONLY 的 `commitSync` 当成正式策略 |
 | `platform-connector` | 外部平台协议 | `simulation` 包仍是 DEV_ONLY。另有 `InMemoryMessageConnector`，只复制内存报文 | 部分实现 | 没有 POS、京东、美团、淘宝闪购解析器 | 内存库没有进入 DEV_ONLY 主链，先保持孤立 |
 | `platform-transform` | 标准化 | `DevOnlyFieldPassthrough` 仍是 DEV_ONLY。`Utf8StructureTransform` 只做 UTF-8 文本解析 | 部分实现 | 没有金额标准化或版本化规则 | 不把透传或 UTF-8 解析写成 ADR-0003 |
 | `platform-quality` | 质量规则 | `RequiredStructureCheck`，只检查一段字段文本 | 最小实现 | 没有规则引擎 | 不把这次检查写成完整质量规则 |
 | `platform-writer` | 目标存储写入 | `DorisStreamLoadWriter` 仍是 DEV_ONLY。`InMemoryRecordWriter` 只写内存 | 部分实现 | 没有正式 ODS 表、没有 MySQL 原文适配器 | 正式 Doris 写入仍未接入 |
 | `platform-pipeline` | 组织处理流程 | `DevOnlySingleExecution` 仍是 DEV_ONLY。`SinglePassPipeline` 做单次内存编排 | 部分实现 | 没有 DAG、重试或持久化执行 | 保持只依赖 common 与 core |
 | `app-admin` | 管理入口 | `AdminApplication` 只启动 Spring。`AdminProcessStartup` 做启动核对。`AdminDemoDiagnosticCatalog` 是诊断目录 | 仅接口/骨架 | 没有配置或任务管理 API | 不参与报文链路 |
-| `app-worker` | 执行装配 | `WorkerApplication.main` 只调用 `SpringApplication.run`。插件 `mainClass` 也是它。DEV_ONLY 链路在 `DevOnlyChainMain` | 部分实现 | 默认启动不消费、不写库 | 正式装配不要挂进默认启动 |
+| `app-worker` | 执行装配 | `WorkerApplication.main` 只启动 Spring。Kafka 消费默认关闭。DEV_ONLY 链路仍在 `DevOnlyChainMain` | 部分实现 | 默认启动不消费、不写库 | 打开消费后仍不自动轮询，也不提交 Offset |
 
 边界核对：
 

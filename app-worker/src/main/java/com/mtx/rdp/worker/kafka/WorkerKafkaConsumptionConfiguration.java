@@ -1,0 +1,55 @@
+package com.mtx.rdp.worker.kafka;
+
+import java.util.Properties;
+
+import com.mtx.rdp.connector.memory.InMemoryMessageConnector;
+import com.mtx.rdp.messaging.kafka.KafkaConsumerConfigurations;
+import com.mtx.rdp.messaging.kafka.NonCommittingKafkaPoller;
+import com.mtx.rdp.pipeline.SinglePassPipeline;
+import com.mtx.rdp.quality.structure.RequiredStructureCheck;
+import com.mtx.rdp.transform.structure.Utf8StructureTransform;
+import com.mtx.rdp.writer.memory.InMemoryRecordWriter;
+
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * Worker 上的 Kafka 与 Pipeline 装配。
+ * <pre>
+ * 1. 只有配置显式打开时才创建 Consumer。
+ * 2. 使用不提交 Offset 的拉取器。
+ * 3. 默认不启动后台循环，避免在可靠性决策完成前持续消费。
+ * </pre>
+ */
+@Configuration
+@EnableConfigurationProperties(WorkerKafkaConsumptionProperties.class)
+public class WorkerKafkaConsumptionConfiguration {
+
+    @Bean
+    @ConditionalOnProperty(prefix = "mtx.rdp.kafka.consumer", name = "enabled", havingValue = "true")
+    public WorkerKafkaConsumption workerKafkaConsumption(WorkerKafkaConsumptionProperties properties) {
+        properties.requireReady();
+        Properties client = KafkaConsumerConfigurations.byteConsumer(
+                properties.getBootstrapServers(),
+                properties.getGroupId(),
+                properties.getMaxPollRecords(),
+                (int) properties.getRequestTimeout().toMillis());
+        client.put(ConsumerConfig.CLIENT_ID_CONFIG, properties.getClientId());
+        KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(client);
+        NonCommittingKafkaPoller poller = new NonCommittingKafkaPoller(consumer, properties.getTopic());
+        PipelineMessageHandler handler = new PipelineMessageHandler(memoryPipeline(), properties.getSourceName());
+        return new WorkerKafkaConsumption(poller, handler, properties);
+    }
+
+    private static SinglePassPipeline memoryPipeline() {
+        return new SinglePassPipeline(
+                new InMemoryMessageConnector(),
+                new Utf8StructureTransform(),
+                new RequiredStructureCheck(),
+                new InMemoryRecordWriter());
+    }
+}

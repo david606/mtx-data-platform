@@ -28,6 +28,17 @@ logging:
 mtx:
   rdp:
     role: worker
+    kafka:
+      consumer:
+        enabled: false
+        bootstrap-servers: ${MTX_RDP_KAFKA_BOOTSTRAP_SERVERS:}
+        topic: ${MTX_RDP_KAFKA_TOPIC:}
+        group-id: ${MTX_RDP_KAFKA_GROUP:}
+        source-name: ${MTX_RDP_KAFKA_SOURCE:}
+        poll-timeout: 1s
+        request-timeout: 30s
+        max-poll-records: 100
+        client-id: mtx-rdp-worker
 
 management:
   endpoint:
