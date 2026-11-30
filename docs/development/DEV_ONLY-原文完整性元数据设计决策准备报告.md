@@ -1,6 +1,6 @@
 # DEV_ONLY 原文完整性元数据设计决策准备报告
 
-审查基线是 `c5b6124f7566649928e6c1e98e95d24743a754e0`。本轮只读代码、DDL 脚本和已有文档，不改 Java、POM、配置、DDL 或权限，不连接 MySQL，不回填，不实现 `PayloadDigestCheck`。
+最初审查基线是 `c5b6124f7566649928e6c1e98e95d24743a754e0`。本次补充的基线是 `74dbd964b0c86db9298ff141b09f31e6b3621338`。两次都只改这份报告，不改 Java、POM、配置、DDL 或权限，不连接 MySQL，不回填，不实现 `PayloadDigestCheck`。
 
 推荐只在 DEV_ONLY 探针表上增加 `payload_length` 与 `payload_sha256`，由保存原文的同一次 `INSERT` 写入。这不修改正式原文“只有两列”的决定。用户确认前不进入实现。
 
@@ -88,7 +88,7 @@ sequenceDiagram
 | 存放 | `dev_only_raw_payload_probe` 增加 `payload_length`、`payload_sha256` | 新的 DEV_ONLY 表，主键仍是 `raw_payload_ref` | `dev_only_exec_task` 增加这两列 |
 | 与正文是否同一次提交 | 可以。同一条 `INSERT` 写入三列，沿用保存方法现有的一次提交 | 可以放进保存方法现有事务，但是两条 `INSERT`、一次 `commit` | 不能顺着当前边界做到。正文提交之后，任务创建才开始另一个事务 |
 | 半成品 | 一条语句成功则三列同时可见。明确回滚时都不可见 | 同一事务明确回滚时都不可见。提交未知后不能靠查询判断哪张表已经留下 | 任务行可以带摘要，而正文仍是另一个已提交或未提交的结果 |
-| Worker 读取 | 按引用读取两列。预期是列值，不是对正文再哈希 | 按引用再查元数据表。缺行、多行都要失败 | 领取时已经锁定任务行，可以从该行读出预期 |
+| Worker 读取 | 一条 `SELECT` 读取同一行的正文、长度和 SHA-256。预期是列值，不是对正文再哈希 | 正文和元数据至少分属两张表，不能靠一条原文行读取保证同一次快照 | 领取时已经锁定任务行，可以从该行读出预期。正文仍要另读 |
 | 一个原文多个任务 | 摘要只存一份 | 摘要只存一份 | 唯一键只有 `request_key`。不同请求键可以插入同一个引用，于是同一正文会复制多份预期，而且互不约束 |
 | 对现有保存接口 | `save(byte[])` 可以不变。实现在插入前用这份字节计算两列 | 同样可以不改接口，但保存类要知道第二张表 | 创建接口要增加预期参数，或者创建时再读正文。后者会把“刚读到的正文”又算成预期 |
 | 对往返验收 | 往返仍比较原始字节和读回字节。应再核对表中两列等于原始字节的长度和 SHA-256 | 同左，只是核对另一张表 | 验收要在创建任务时写入预期。保存往返本身仍没有持久化预期 |
@@ -129,18 +129,17 @@ sequenceDiagram
     participant Db as 探针表 [外部]
     participant Task as 任务表 [复用]
     participant Worker as DevOnlyExecWorker [修改]
-    participant Digest as 按引用读取已保存两列 [规划中]
+    participant Row as 一次读取同一行三列 [规划中]
 
-    Note over Saver,Digest: 未实施。不代表已经改代码或 DDL
+    Note over Saver,Row: 未实施。不代表已经改代码或 DDL
     Saver->>Saver: 用即将插入的字节计算长度和 SHA-256
     Saver->>Db: 一条 INSERT 写入引用、正文、长度、SHA-256
     Saver->>Db: 沿用现有的一次 commit
     Task->>Task: 仍只保存引用，另一次事务
-    Worker->>Db: 按引用读取正文
-    Worker->>Digest: 按同一引用读取长度和 SHA-256
-    Digest-->>Worker: 列值。缺失则没有预期
-    Worker->>Worker: 对正文重算后与列值比较
-    Worker->>Worker: 一致才进入 Pipeline
+    Worker->>Row: 一条 SELECT 读取正文、长度、SHA-256
+    Row-->>Worker: 同一行的三个字段
+    Worker->>Worker: 正文缺失、预期缺失或不一致都不进入 Pipeline
+    Worker->>Worker: 三项都通过后才对这份正文调用 Pipeline
     Worker->>Task: Attempt 仍只记录本次观察到的长度和 SHA-256
 ```
 
@@ -150,11 +149,11 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | 验收程序、任务存储、领取、Pipeline、Attempt 完成 | [复用] | 现有 `app-worker` 与 `platform-writer` | 仍先保存、再另一次事务创建任务；领取和完成语义不变 |
 | 保存实现计算并插入两列 | [规划中] | `platform-writer` | 用即将插入的字节产生预期，和正文同一条语句 |
-| 按引用读取已保存两列 | [规划中] | DEV_ONLY 读取，供 `app-worker` 的 `PayloadDigestCheck` 使用 | 只取出已保存的预期，不从本次正文推导 |
-| `DevOnlyExecWorker` 的比较对象 | [修改] | `app-worker` | 比较对象从验收内存改为持久化列。手动验收仍保留内存样本做核对 |
+| 一次读取同一行三列 | [规划中] | `platform-writer` 的 DEV_ONLY 读取，不进入 `RawPayloadStore` | 一条 `SELECT` 返回正文、长度和 SHA-256 |
+| `DevOnlyExecWorker` 的比较对象 | [修改] | `app-worker` | 只用这一次读取做校验。手动验收仍可用内存样本核对同一行 |
 | MySQL 探针表 | [外部] | `mtx_rdp_dev_only` | 以后若授权，才增加两列。本轮未改 |
 
-对既有链路的影响：本轮没有影响。以后若按推荐实现，任务创建、领取、提交未知和 Attempt 观察列保持不变；变化只在保存插入的列，以及 Worker 取得预期的位置。
+对既有链路的影响：本轮没有影响。以后若按推荐实现，任务创建、领取、提交未知和 Attempt 观察列保持不变。`RawPayloadStore.read` 仍只返回正文。常规 Worker 改走一次三列读取，不再用第二次查询取摘要。
 
 ## 4. 事务一致性设计
 
@@ -212,10 +211,10 @@ DEV_ONLY 可以暂时接受“同账号同时改两列则校验失效”这个�
 | 第一轮已完成的原文和任务 | 不回填，不修改，不删除。该任务在报告中已是 `SUCCEEDED`，领取只选择 `PENDING`，不会再领它 | 任务状态仅由历史报告确认。领取条件已由代码确认 |
 | 旧引用没有摘要 | 不允许 Worker 把它当成通过。`expectedFor` 得到空值时维持现在的 `PAYLOAD_DIGEST` | 设计建议。当前空预期失败已由代码确认 |
 | 数据回填 | 不做。不根据读回正文补写摘要，否则旧行的摘要仍不是独立预期 | 设计建议 |
-| 空摘要 | 不允许通过。列空和没有元数据行都是缺失 | 设计建议 |
+| 空摘要 | 不允许通过。同一行上长度为 NULL 或摘要为 NULL 是预期缺失，按 `PAYLOAD_DIGEST` 失败。没有这一行是正文不存在，按 `PAYLOAD_READ` 失败。空正文不是这两种缺失 | 设计建议 |
 | 版本字段 | 不需要。算法只有 SHA-256，长度固定 32 字节。换算法时再决定版本 | 设计建议 |
 | 手动验收的内存预期 | 可以继续用 `command.payload()` 作为调用方手中的独立样本，用来核对读回字节和表中两列 | 设计建议 |
-| 常规 Worker | 必须读取持久化列。不能继续依赖验收进程的内存，也不能把本次读回的哈希当作预期 | 设计建议 |
+| 常规 Worker | 必须从同一次 `SELECT` 取得正文和持久化预期。不能再发第二次查询，也不能把本次正文的哈希当作预期 | 设计建议 |
 
 因此，旧的成功任务可以留在库里。谁若用旧引用再创建一条 `PENDING` 任务，常规 Worker 应失败关闭，直到该引用有一份不是从当时读回字节补出来的预期。本设计不提供这份补写。
 
@@ -228,11 +227,12 @@ DEV_ONLY 可以暂时接受“同账号同时改两列则校验失效”这个�
 | 探针 DDL | 为现有表增加可空的 `payload_length` 与 `payload_sha256`。不用 `CREATE TABLE IF NOT EXISTS` 假装已改表，现有表不会因此变结构。不回填。正式库表脚本不改 |
 | `MysqlRawPayloadStore` | 插入前用即将写入的字节计算长度和 SHA-256，同一条 `INSERT` 写入四列中的三列数据。计算放在 `platform-writer`，使用 JDK `SHA-256`，不依赖 `app-worker`。不新增 Maven 依赖 |
 | `RawPayloadStore` 与 `RawPayloadReadResult` | 保持只返回正文，避免正式读取契约带上 DEV_ONLY 摘要 |
-| 新的 DEV_ONLY 读取 | 按引用只读两列。无行、多行、空长度或空摘要都表示没有预期。不在这次读取中哈希正文 |
-| `PayloadDigestCheck` | 常规 Worker 的实现调用上述读取。缺失返回 null，由现有 Worker 记 `PAYLOAD_DIGEST` |
+| 新的 DEV_ONLY 读取 | 放在 `platform-writer`。一条 `SELECT` 返回正文、长度和 SHA-256。不加入 `RawPayloadReadResult`，也不改 `RawPayloadStore` |
+| `DevOnlyExecWorker` | 只用这一次结果完成存在性、预期、长度、摘要和 Pipeline 准入。校验失败不调用 Pipeline |
+| `PayloadDigestCheck` | 不再用第二次数据库查询给常规 Worker 提供预期。手动验收的内存样本只与同一次读回的列核对 |
 | `DevOnlyExecAcceptance` | 保留内存样本。往返一致后，再核对表中两列与 `command.payload()` 的长度和 SHA-256。不一致则停止，不领取 |
 | `DevOnlyExecSql` 与尝试完成 | 不把观察列改成预期来源，不增加回写探针的语句 |
-| 测试 | 同一插入含两列；回滚后没有半行；提交未知不重试、不覆盖；主键冲突不更新；缺失、长度不符、摘要不符都不调用 Pipeline；验收内存样本与表列一致；旧的两列插入测试改为三列写入。不连接真实 MySQL 做回填 |
+| 测试 | 见第 13 节。不连接真实 MySQL 做回填，也不在提交未知后重试或覆盖 |
 
 `platform-core` 仍不依赖 JDBC。`platform-pipeline` 仍不依赖 Writer 实现。不新增模块。
 
@@ -247,6 +247,98 @@ DEV_ONLY 可以暂时接受“同账号同时改两列则校验失效”这个�
 
 ## 9. 是否具备进入下一轮实现的条件
 
-不具备。
+不具备。方案 A 仍是推荐，但还没有被批准。
 
-方案还没有用户确认。确认后还要单独授权 DDL 和相应的 Java 改动。本报告没有修改表，没有实现 `PayloadDigestCheck`，也没有让常规 Worker 具备真实运行条件。停机等待仍是另一项未在本报告中解决的阻断，见 [DEV_ONLY-Worker真实运行前置条件专项审查报告.md](DEV_ONLY-Worker真实运行前置条件专项审查报告.md)。
+尚未成立的授权：
+
+- 用户尚未批准方案 A。
+- 尚未授权执行 DDL，包括单独的升级脚本。
+- 尚未授权修改 Java。
+- 正式原文表结构决定不变。收口草案第 0 节仍是两列，本报告不修改它。证据等级：仅由历史报告确认。
+- 不回填旧数据。
+- 不修改 Worker 停机策略。
+- 不允许提交未知后自动重试或覆盖。现有保存和任务代码都没有这条重试。证据等级：已由代码确认。设计上继续禁止。
+
+本报告没有修改表，没有实现读取结果，也没有让常规 Worker 具备真实运行条件。停机等待仍是另一项阻断，见 [DEV_ONLY-Worker真实运行前置条件专项审查报告.md](DEV_ONLY-Worker真实运行前置条件专项审查报告.md)。
+
+## 10. 正文与摘要必须来自同一次读取
+
+先前正文把读取写成两次：`RawPayloadStore.read()` 取正文，`PayloadDigestCheck` 再按引用取摘要。这个拆分不采用。
+
+`MysqlRawPayloadStore.read` 只执行一条 `SELECT`，不为本方法开启跨语句事务。保存结束后会把连接恢复为自动提交。证据等级：已由代码确认。自动提交下，两次独立查询是两次读取。本轮没有在服务器上核对隔离级别。按 InnoDB 的一般语义，两条自动提交语句可以分别看到两次提交之间的已提交修改。证据等级：设计判断，隔离级别尚未验证。因此两次查询可能把旧正文和新摘要，或新正文和旧摘要，配成一对。一次 `SELECT` 读取同一行的三个字段，比较用的是这一行同一次返回的值。
+
+常规 Worker 以后使用 DEV_ONLY 专用结果，不把这三个字段放进 `RawPayloadReadResult`，也不给 `RawPayloadStore` 增加方法。`platform-core` 继续只表达通用的 `save` 和 `read`。证据等级：当前接口已由代码确认；专用结果的放置是设计建议。
+
+专用结果和读取方法放在 `platform-writer`。这里已经有 JDBC 实现，并且只依赖 `platform-common` 和 `platform-core`。`app-worker` 已经依赖 `platform-writer`，可以调用它。`platform-pipeline` 不依赖 `platform-writer`，仍只接收校验通过后的正文。不把 JDBC 或 DEV_ONLY 列放进 `platform-core`。不新增 Maven 模块。依赖方向已由 ADR-0002 和当前 POM 确认。
+
+一次读取之后，Worker 按这个顺序处理，中间不再查询原文表：
+
+1. 没有行，或正文字段本身无法读出：正文不存在，记 `PAYLOAD_READ`，不调用 Pipeline。
+2. 行在，但长度为 NULL 或摘要为 NULL：旧记录或预期缺失，记 `PAYLOAD_DIGEST`，不调用 Pipeline。
+3. 用读到的 `payload_bytes` 计算实际长度。空数组的长度是 0。
+4. 用同一份字节计算实际 SHA-256。
+5. 与同一次读到的预期长度和预期摘要比较。
+6. 只有正文存在、预期两列都存在、长度一致且摘要一致，才把这份正文交给 Pipeline。
+
+手动验收仍可保留调用方手中的原始字节，用来核对这一次读回的正文和两列。这份内存样本不再单独触发第二次数据库读取。
+
+## 11. 方案 A 的字段类型
+
+尝试表已经使用 `payload_length INT UNSIGNED` 和 `payload_sha256 BINARY(32)`。证据等级：DDL 草案已由文档确认，库中 `SHOW CREATE` 仅由历史报告确认。探针表采用相同类型，避免同一套长度和摘要在两张表里有两种编码。证据等级：设计建议。
+
+| 列 | 建议 | 理由 |
+| --- | --- | --- |
+| `payload_length` | `INT UNSIGNED NULL` | 范围是 0 到 4294967295。Java 的 `byte[].length` 只到 2147483647。新写入使用正文的 `length`，因此不会写出负数，也不会超过 Java 数组上限。读取时先判断 SQL NULL；非空值用长整型取出，小于 0 或大于 2147483647 视为摘要无效，记 `PAYLOAD_DIGEST` |
+| `payload_sha256` | `BINARY(32) NULL`，不用 `CHAR(64)` | Java 侧是 32 字节。`BINARY(32)` 用 `setBytes` 和 `getBytes` 直接对应，不经过十六进制和字符集。`CHAR(64)` 会引入编码、补空格和大小写差异 |
+
+NULL 只表示这一列没有预期。它不表示正文缺失，也不表示正文是空数组。
+
+| 读到的结果 | 含义 | 处理 |
+| --- | --- | --- |
+| 没有这一行 | 正文不存在 | `PAYLOAD_READ` |
+| 行在，`payload_bytes` 存在，长度或摘要为 NULL | 旧行或预期缺失 | `PAYLOAD_DIGEST` |
+| 行在，正文长度 0，预期长度 0，摘要是空数组的 SHA-256 | 合法空正文 | 继续比较。一致才进入 Pipeline |
+| 行在，两列都有值，但与正文不符 | 长度或摘要不一致 | `PAYLOAD_DIGEST` |
+
+空数组的 SHA-256 是 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。这是本机对零长度字节计算的结果，不是从数据库读出的。没有行时空数组比较不会发生，因为第 1 步已经按正文不存在失败。
+
+## 12. 旧表升级
+
+`raw-payload-probe.sql` 里的 `CREATE TABLE IF NOT EXISTS` 在表已存在时不会增加列。证据等级：已由该脚本和 MySQL 的这条语句语义确认；本轮没有对库执行它。
+
+以后若授权，单独新增升级脚本，例如 `app-worker/src/main/resources/dev-only/raw-payload-probe-integrity-upgrade.sql`。它不替代原建表脚本，本轮也不创建或执行该文件。
+
+重复执行的保护放在执行步骤里，不靠第二次 `ALTER` 碰运气：
+
+1. 只针对 `mtx_rdp_dev_only.dev_only_raw_payload_probe`。
+2. 先读 `information_schema.COLUMNS`。两列都不存在时，才执行一次 `ALTER TABLE`，同时加入两个可空列。
+3. 两列都已存在，且类型分别是 `INT UNSIGNED` 和 `BINARY(32)`、都允许 NULL 时，视为已经升级，不再执行 `ALTER`。
+4. 只存在一列，或类型、空值属性不同，停止。不自动改类型，不删列。
+5. 脚本不包含 `UPDATE`、`DELETE`、回填或覆盖插入。
+
+两个新列都允许 NULL，因为不回填旧行。若把列定义成 `NOT NULL`，已有行会挡住这次 `ALTER`。新写入不能依赖“列可空”而省略摘要：保存实现必须在同一条 `INSERT` 中写入正文、长度和非空的 32 字节摘要。做不到时，在接触数据库前失败，不插入。
+
+Worker 读到旧行时，正文还在，但两列为空，按第 11 节失败关闭，不调用 Pipeline，也不补写。
+
+## 13. 测试要求
+
+这些测试留到 Java 实现获准之后。本轮没有编写，也没有连接数据库。等级都是设计建议。
+
+| 场景 | 要求 |
+| --- | --- |
+| 正常正文与摘要匹配 | 同一次读取的三列一致，调用 Pipeline 一次 |
+| 空正文与其 SHA-256 匹配 | 正文长度为 0，预期长度为 0，摘要等于第 11 节的空数组摘要，调用 Pipeline 一次。不得当成无数据 |
+| 缺少长度 | 有正文，长度为 NULL，不调用 Pipeline |
+| 缺少摘要 | 有正文，摘要为 NULL，不调用 Pipeline |
+| 长度不一致 | 不调用 Pipeline |
+| 摘要不一致 | 不调用 Pipeline |
+| 正文不存在 | 不调用 Pipeline，并且与摘要缺失区分开 |
+| 旧记录没有摘要 | 行在、正文在、两列都为 NULL，不调用 Pipeline，也不回填 |
+| 同一原文被多个任务引用 | 两个不同 `request_key` 使用同一个 `raw_payload_ref` 时，预期仍只有探针表上的那一份。任务表不再存一份预期 |
+
+另外保留已经确定的保存语义测试：同一条插入写入三列；明确回滚不留下半行；提交未知后不重试、不覆盖；主键冲突不更新。
+
+## 14. 实施边界
+
+方案 A 只是推荐。在第 8 节的决定作出之前，不修改 Java，不新增升级脚本，不执行 DDL，不回填，不改停机，也不把提交未知变成重试或覆盖。
+
