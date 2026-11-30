@@ -40,6 +40,13 @@ public final class DevOnlyExecTaskStore {
         this.connection = connection;
     }
 
+    /**
+     * 返回构造时传入的同一条连接，供启动准入读取目标。不打开第二条连接。
+     */
+    public Connection executionConnection() {
+        return connection;
+    }
+
     public ExecCreateResult create(ExecTaskDraft draft, Instant createdAt) {
         if (draft == null || createdAt == null) {
             throw new IllegalArgumentException("创建参数不能为空");

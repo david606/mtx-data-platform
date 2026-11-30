@@ -268,6 +268,8 @@ class DevOnlyExecWorkerTest {
         when(tasks.claim(anyString(), any())).thenAnswer(invocation -> new ExecClaimResult.Claimed(
                 taskId, attemptId, reference, invocation.getArgument(0), true));
         when(tasks.complete(any())).thenReturn(new ExecCompleteResult.Completed(true));
+        when(tasks.executionConnection()).thenReturn(DevOnlyJdbcConnectionDouble.open(
+                "jdbc:mysql://127.0.0.1:3306/mtx_rdp_dev_only"));
         Harness harness = new Harness(tasks, payloads, new SinglePassPipeline(
                 (context, input) -> {
                     calls.incrementAndGet();

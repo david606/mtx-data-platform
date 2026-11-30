@@ -12,13 +12,14 @@ import com.mtx.rdp.core.pipeline.PipelineInput;
 import com.mtx.rdp.core.pipeline.PipelineOutcome;
 import com.mtx.rdp.pipeline.SinglePassPipeline;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
 
 /**
  * 一次 DEV_ONLY 领取和执行。
  * <pre>
- * 1. runOnce 只接受 DevOnlyExecEntry 发出的许可。没有许可不能领取。
+ * 1. runOnce 只接受 DevOnlyExecEntry 发出、并绑定本执行连接的许可。没有许可或连接不一致不能领取。
  * 2. 领取提交结果未知时不读原文，不调用 Pipeline，也不写成失败。
  * 3. 读取失败、摘要缺失、摘要异常和摘要不一致都不调用 Pipeline。Pipeline 结果只记录实际返回值。
  * 4. 完成提交结果未知时不再次完成，也不重放 Pipeline。
@@ -77,9 +78,16 @@ public final class DevOnlyExecWorker {
         stopped = true;
     }
 
+    Connection executionConnection() {
+        return tasks.executionConnection();
+    }
+
     DevOnlyExecRunResult runOnce(DevOnlyExecEntry.Permit permit) {
         if (permit == null) {
             throw new IllegalArgumentException("缺少已通过的启动许可");
+        }
+        if (permit.connection() != tasks.executionConnection()) {
+            return result(DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, "校验连接与执行连接不一致", null, false);
         }
         if (stopped) {
             return result(DevOnlyExecRunResult.Kind.STOPPED, "执行者已停机", null, false);

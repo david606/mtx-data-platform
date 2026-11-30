@@ -2,6 +2,7 @@
 
 - 记录时间：2026-11-30 20:16 +0800，加固记录于 2026-11-30 20:35 +0800
 - 加固基线：`7d6bbca4b0d7bff9a9aa5047aff77a41f6c5481c`
+- 连接校验基线：`1030667e3062e963f3ce9023899386c13dbc77f7`
 - 工作区基线：`b9eeaff`（`docs(task): 记录 DEV_ONLY 任务表的建表与结构验收`）
 - 设计基线：[DEV_ONLY-Task-Worker本机闭环设计与DDL草案.md](DEV_ONLY-Task-Worker本机闭环设计与DDL草案.md)
 - 建表验收：[DEV_ONLY-Task-Worker建表执行与结构验收报告.md](DEV_ONLY-Task-Worker建表执行与结构验收报告.md)
@@ -47,6 +48,8 @@
 - `DevOnlyExecWorkerId`
 - `DevOnlyExecLaunchGuard`
 - `DevOnlyExecEntry`
+- `DevOnlyJdbcUrl`
+- `DevOnlyJdbcTarget`
 - `DevOnlyExecWorker`
 - `DevOnlyExecRunResult`
 - `PayloadDigestCheck`
@@ -75,13 +78,14 @@ sequenceDiagram
 
 ### 3.2 变更后
 
-调用方只能通过 `DevOnlyExecEntry.runOnce` 进入执行。入口先做启动保护，通过后才把内部许可交给 Worker。本轮没有提供会打开数据库的 `main`。
+调用方只能通过 `DevOnlyExecEntry.runOnce` 进入执行。入口先核对声明的启用条件，再读取 Worker 所持连接的元数据。两条都通过后，许可才绑定这条连接。本轮没有提供会打开数据库的 `main`。
 
 ```mermaid
 sequenceDiagram
     participant Caller as 显式调用方 [外部]
-    participant Entry as DevOnlyExecEntry [新增]
+    participant Entry as DevOnlyExecEntry [修改]
     participant Guard as DevOnlyExecLaunchGuard [复用]
+    participant Jdbc as DevOnlyJdbcTarget [新增]
     participant Worker as DevOnlyExecWorker [修改]
     participant Store as DevOnlyExecTaskStore [修改]
     participant Db as MySQL mtx_rdp_dev_only [外部]
@@ -92,8 +96,14 @@ sequenceDiagram
     alt 保护拒绝
         Guard-->>Entry: 不允许
         Entry-->>Caller: LAUNCH_REJECTED，不领取
-    else 保护允许
-        Entry->>Worker: runOnce(许可)
+    else 声明条件通过
+        Entry->>Store: 读取同一条执行连接
+        Entry->>Jdbc: isClosed、catalog、JDBC URL
+        alt 连接目标不符合
+            Jdbc-->>Entry: 拒绝
+            Entry-->>Caller: LAUNCH_REJECTED，不领取
+        else 连接目标符合
+        Entry->>Worker: runOnce(绑定该连接的许可)
         Worker->>Store: claim
         Store->>Db: SELECT FOR UPDATE SKIP LOCKED
         Store->>Db: SELECT raw_payload_ref
@@ -114,6 +124,7 @@ sequenceDiagram
             end
             Store->>Db: 条件更新 Task 与 Attempt 后 commit
         end
+        end
     end
 ```
 
@@ -122,10 +133,11 @@ sequenceDiagram
 | 节点 | 状态 | 模块 | 职责 |
 | --- | --- | --- | --- |
 | 显式调用方 | [外部] | 未选定 | 本轮没有 Spring 启动入口。后续验收时由单独授权的调用方传入连接和预期摘要 |
-| `DevOnlyExecEntry` | [新增] | `app-worker` | 唯一执行入口。保护未通过时不调用 Worker |
-| `DevOnlyExecLaunchGuard` | [复用] | `app-worker` | 判断显式启用、`LOCAL`、`DEV_ONLY`、回环地址、3306、`mtx_rdp_dev_only` |
-| `DevOnlyExecWorker` | [修改] | `app-worker` | 只接受入口发出的许可后，才领取、读原文、校验摘要、调用 Pipeline 和完成 |
-| `DevOnlyExecTaskStore` | [修改] | `platform-writer` | 创建、领取、完成的 JDBC 与事务。重复键只认错误码 1062 |
+| `DevOnlyExecEntry` | [修改] | `app-worker` | 唯一执行入口。声明条件和真实连接都通过后才调用 Worker |
+| `DevOnlyExecLaunchGuard` | [复用] | `app-worker` | 判断显式启用、`LOCAL`、`DEV_ONLY` 和声明的地址 |
+| `DevOnlyJdbcTarget` | [新增] | `app-worker` | 读取执行连接的关闭状态、catalog 和 JDBC URL |
+| `DevOnlyExecWorker` | [修改] | `app-worker` | 许可必须绑定自己的执行连接，才领取、读原文、校验摘要、调用 Pipeline 和完成 |
+| `DevOnlyExecTaskStore` | [修改] | `platform-writer` | 暴露构造时传入的同一条连接。不另开连接。重复键只认错误码 1062 |
 | Task 契约类型 | [新增] | `platform-core` | 状态、请求键、创建比较、领取和完成结果 |
 | MySQL 两张执行表 | [外部] | 已建表 | `dev_only_exec_task`、`dev_only_exec_attempt` |
 | `RawPayloadStore` | [复用] | `platform-writer` 实现，`platform-core` 接口 | 按引用读取原文 |
@@ -200,7 +212,9 @@ sequenceDiagram
 
 `PAYLOAD_READ` 和 `PAYLOAD_DIGEST` 是本轮 DEV_ONLY 分类文本，不是已接受错误码。
 
-`DevOnlyExecEntry` 是唯一公开执行方法。它先调用 `DevOnlyExecLaunchGuard`。未显式启用、placement 不是 `LOCAL`、scope 不是 `DEV_ONLY`、主机不是 `127.0.0.1` / `localhost` / `::1`、端口不是 3306 或数据库不是 `mtx_rdp_dev_only` 时，返回 `LAUNCH_REJECTED`，不领取。通过后才创建只由入口持有的许可，并调用包内可见的 `DevOnlyExecWorker.runOnce`。普通调用方不能自己创建这个许可。入口、保护和 Worker 都没有 Spring 注解。`WorkerApplication` 的默认启动仍只加载既有上下文，不打开数据库连接。
+`DevOnlyExecEntry.runOnce` 是唯一公开执行方法。它先调用 `DevOnlyExecLaunchGuard` 核对显式启用、`LOCAL`、`DEV_ONLY` 以及声明的回环地址、3306 和 `mtx_rdp_dev_only`。声明条件通过后，只读取 `worker.executionConnection()`，也就是 `DevOnlyExecTaskStore` 构造时保存的那条连接。`DevOnlyJdbcTarget` 调用这条连接的 `isClosed()`、`getCatalog()` 和 `DatabaseMetaData.getURL()`，不创建第二条连接。URL 只按 `jdbc:mysql://主机:端口/数据库` 或 `jdbc:mysql://[IPv6]:端口/数据库` 解析，查询参数不参与主机判断。主机只接受 `127.0.0.1`、`localhost` 和方括号中的 `::1`，端口文本必须是 `3306`，URL 中的数据库必须与 catalog 同为 `mtx_rdp_dev_only`。多主机、用户信息、`address=`、未加方括号的 IPv6、缺端口或其他协议前缀都拒绝，不猜测默认值。连接已关闭、元数据或 URL 读不出、catalog 与 URL 不一致时也拒绝。
+
+许可只由入口创建，并保存刚校验过的连接引用。Worker 发现许可里的连接不是自己的 `executionConnection()` 时直接返回，不领取。公开入口没有单独的连接参数，所以不能校验连接 A 再执行连接 B。入口、保护和 Worker 都没有 Spring 注解。`WorkerApplication` 的默认启动仍只加载既有上下文，不打开数据库连接。
 
 停机后 `runOnce` 不再领取。已经完成本次 `claim` 并进入执行的任务，仍按本次结果完成。重启不扫描 `RUNNING`，不重领，不重放。
 
@@ -261,7 +275,29 @@ sequenceDiagram
 | `platform-pipeline` | 18 通过 |
 | `app-worker` | 91 条中 90 通过、1 跳过，其中 `DevOnlyExecWorkerTest` 14、`DevOnlyExecLaunchGuardTest` 2 |
 
-跳过项仍是 `DevOnlyKafkaLiveTest` 与 `DevOnlyRawPayloadProbeLiveTest`，环境变量没有打开。`git diff --check` 退出码为 0。没有新增 Maven 依赖，也没有执行全仓库 `./mvnw -B clean verify`。
+连接校验后再执行：
+
+```bash
+./mvnw -B -pl platform-core,platform-writer,app-worker -am test
+```
+
+结束时间：2026-11-30 20:44:44 +0800。结果：`BUILD SUCCESS`，总耗时 46.415 秒。`app-worker` 为 95 条中 94 通过、1 跳过。新增 `DevOnlyJdbcAdmissionTest` 4 通过。`DevOnlyExecWorkerTest` 14 和 `DevOnlyExecLaunchGuardTest` 2 仍然通过。`git diff --check` 退出码为 0。
+
+`DevOnlyJdbcAdmissionTest` 用 JDBC 替身覆盖的拒绝路径都没有调用 `claim`：
+
+| 情况 | 结果 |
+| --- | --- |
+| `127.0.0.1`、`localhost`、`[::1]` 且端口 3306、库名与 catalog 都是 `mtx_rdp_dev_only` | 进入执行，本次替身没有待领任务，结果为 `IDLE` |
+| URL 主机 `192.168.1.50` | `LAUNCH_REJECTED` |
+| URL 端口 `3307` | `LAUNCH_REJECTED` |
+| URL 与 catalog 都是其他数据库 | `LAUNCH_REJECTED` |
+| URL 数据库是 `mtx_rdp_dev_only` 但 catalog 不同 | `LAUNCH_REJECTED` |
+| 连接已关闭 | `LAUNCH_REJECTED` |
+| `isClosed()` 或 `getMetaData()` 抛出 `SQLException`，以及 `getURL()` 抛出 `SQLException` | `LAUNCH_REJECTED` |
+| 声明地址不是回环地址，即使执行连接是本机 | `LAUNCH_REJECTED` |
+| 传入另一条连接对象 | `LAUNCH_REJECTED`，说明为“校验连接与执行连接不一致” |
+
+跳过项仍是 `DevOnlyKafkaLiveTest` 与 `DevOnlyRawPayloadProbeLiveTest`，环境变量没有打开。没有新增 Maven 依赖，也没有执行全仓库 `./mvnw -B clean verify`。
 
 JDBC 测试使用进程内 `Proxy` 替身。Worker 测试用 Mockito 替身替换存储和原文读取，Pipeline 使用真实 `SinglePassPipeline` 与桩阶段。测试没有连接 `127.0.0.1:3306`。
 
@@ -296,6 +332,8 @@ JDBC 测试使用进程内 `Proxy` 替身。Worker 测试用 Mockito 替身替�
 - 预期摘要不在表中。真实验收必须由调用方按 `raw_payload_ref` 提供 `PayloadDigestExpectation`。缺失预期会完成成 `FAILED`，不能当成跳过校验。
 - 领取 `commit()` 已成功但恢复自动提交失败时，任务可能停在 `RUNNING`。本实现不自动恢复、不重领、不重放。
 - 正式 Worker 执行权、租约和代次仍待单独 ADR。本实现不把 DEV_ONLY 单次执行升级为该模型。
-- 启动许可的构造器是私有的，普通调用不能绕过入口。反射仍能碰到这个构造器，但那不是支持的调用路径。
-- 后续验收仍要由显式调用方打开连接，并调用 `DevOnlyExecEntry.runOnce`。默认 Spring 启动不会做这件事。
+- 公开入口不能把另一条连接交给 Worker。包内 `admit` 可以传入另一条连接，但会拒绝且不领取。反射仍能碰到私有许可构造器，那不是支持的调用路径。
+- 准入信任执行连接自己报告的 URL 和 catalog，不会另开连接去探测对端。伪造的连接替身可以谎报元数据；真实驱动报告的是该连接自己的 URL。
+- `address=`、多主机、用户信息和未加方括号的 IPv6 当前无法可靠解析，因此直接拒绝。
+- 后续验收仍要由显式调用方打开连接，并调用 `DevOnlyExecEntry.runOnce`。默认 Spring 启动不会做这件事。真实数据库运行验收尚未进行。
 - 普通单表读写仍是显式 SQL。工程没有 MyBatis-Plus 会话和统一事务管理器，本轮不新建这套设施。后续若要让普通读写进入 MyBatis-Plus，需要先有独立决策，并让显式 SQL 加入同一个事务管理器。
