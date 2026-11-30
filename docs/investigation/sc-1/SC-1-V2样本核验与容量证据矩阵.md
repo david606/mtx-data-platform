@@ -137,7 +137,7 @@ A 现在有旧系统历史最大值，但没有可复核的 V2 磁盘样本文�
 | LOCAL `max_allowed_packet` | 全局与会话均为 `67108864` | 本轮只读查询。不是最终 B |
 | Connector/J 坐标 | `9.7.0`（`app-worker` 依赖树） | 构建解析。大包发送行为未测 |
 | Worker JVM 堆 | 启动脚本无 `-Xmx`；本机裸 JVM ergonomics 约 4GiB | 配置缺失 + 本机观察。不能当作 Worker 已配置容量 |
-| 正式 MySQL Writer / 读回比对 | NOT_IMPLEMENTED | 源码与空库 `SHOW TABLES` |
+| 正式 MySQL Writer / 读回比对 | Java 适配与替身测试已有。数据库写入和读回未执行。LOCAL 库仍无正式表 | 源码与只读 `SHOW TABLES` |
 | 保存、读回、逐字节比较的内存峰值 | 未测 | 见 [技术容量验证方案](SC-1-V2原始报文技术容量验证方案.md) |
 | B 阶段状态 | 方案已写，写入实测未授权、未执行。空数组必须按收口草案保存并读回长度 0；null 必须在访问数据库前失败。原始字节测试不经过 UTF-8 结构转换 | 方案文档第 4.1、第 5、第 9 节 |
 

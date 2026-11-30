@@ -132,7 +132,7 @@ DEV_ONLY 表名与库名不得当作正式 SC-1 命名（收口草案第 0 节�
 | Connector/J 9.7.0 | Maven 解析 | `app-worker` 进入类路径 |
 | `setBytes` → `MysqlType.BINARY` | C 专项调查已引驱动源码路径 | 本轮未再打开 jar 复述 |
 | 连接属性 `maxAllowedPacket` | DEV_ONLY URL 未设置；指南默认行为见证据验证 | 会话实测未做发送侧压测 |
-| 连接池 | yml `maximum-size: 2` | 仅绑定在 `DevInfrastructure`；DEV_ONLY 写入路径未用池；正式 Writer **NOT_IMPLEMENTED** |
+| 连接池 | yml `maximum-size: 2` | 仅绑定在 `DevInfrastructure`。`MysqlRawPayloadStore` 使用调用方传入的 `Connection`，不使用该池，也不自己建连 |
 
 ### C. Java 数组及 JVM 堆
 
@@ -173,16 +173,16 @@ DEV_ONLY 表名与库名不得当作正式 SC-1 命名（收口草案第 0 节�
 
 | 能力 | 状态 |
 | --- | --- |
-| UUIDv4 → 16 字节（`mostSigBits`/`leastSigBits` 大端）与往返测试 | **NOT_IMPLEMENTED** |
-| 正式表 `raw_payload_ref BINARY(16)` + `payload_bytes` | **NOT_IMPLEMENTED**（无 DDL、无表） |
-| `platform-writer` MySQL 事务写入 / 按引用读取 | **NOT_IMPLEMENTED**（仅有 memory 与 Doris DEV_ONLY） |
-| `app-worker` 正式串行保存 → 读回 → 逐字节比较 | **NOT_IMPLEMENTED** |
+| UUIDv4 → 16 字节（`mostSigBits`/`leastSigBits` 大端）与往返测试 | Java 已实现：`RawPayloadRef`。单元测试使用固定向量 `00112233-4455-4677-8899-aabbccddeeff`。不是数据库往返 |
+| 正式表 `raw_payload_ref BINARY(16)` + `payload_bytes` | **NOT_IMPLEMENTED**（无 DDL、无表）。列名只出现在 JDBC SQL 文本中 |
+| `platform-writer` MySQL 事务写入 / 按引用读取 | Java 已实现：`MysqlRawPayloadStore`。表名由调用方传入。单元测试使用 JDBC 替身，没有连接数据库 |
+| `app-worker` 正式串行保存 → 读回 → 逐字节比较 | Java 已实现：`RawPayloadRoundTrip`。显式调用，不进入默认启动。测试使用内存替身 |
 | 事务前超限失败（按批准的 C） | **NOT_IMPLEMENTED**（C 未批准） |
-| 同正文两次保存生成两个独立引用（正式） | **NOT_IMPLEMENTED** |
-| 透明保存任意合法字节（含非 UTF-8、`0x00`）的正式路径 | **NOT_IMPLEMENTED**；现有 Pipeline Transform / DEV_ONLY 标记均依赖 UTF-8 文本语义 |
-| 正式空数组（length 0）落库 | **NOT_IMPLEMENTED**；现有 Pipeline 入口拒绝空数组 |
+| 同正文两次保存生成两个独立引用（正式） | Java 路径每次保存生成新的 UUIDv4。数据库两行尚未写入 |
+| 透明保存任意合法字节（含非 UTF-8、`0x00`）的正式路径 | 保存契约与 JDBC 绑定按 `byte[]` 实现，并由替身测试覆盖。现有 Pipeline Transform / DEV_ONLY 标记仍依赖 UTF-8，容量测试不走那条路径。数据库字节一致尚未实测 |
+| 正式空数组（length 0）落库 | Java 路径允许长度为 0，并在替身测试中读回。数据库落库尚未执行。现有 Pipeline 入口仍拒绝空数组 |
 
-结论（针对目标问题 2）：**当前实现不能证明**「透明保存任意合法字节序列」。内存 Connector 可复制任意 `byte[]`，但默认 Transform 拒绝非 UTF-8；MySQL 正式 Writer 不存在；DEV_ONLY 虽 `setBytes`，却要求 UTF-8 标记且不读回正文做验收。现有 Kafka 消费入口拒绝长度为 0 的数组，这与收口草案第 0 节不一致；容量测试不以该入口为准。
+结论（针对目标问题 2）：正式保存契约按 `byte[]` 实现，单元测试覆盖非 UTF-8、`0x00`、空数组和 null。这还不是数据库实测。内存 Pipeline 的 Transform 仍拒绝非 UTF-8；DEV_ONLY 仍要求 UTF-8 标记且不读回正文。现有 Kafka 消费入口仍拒绝长度为 0 的数组。容量测试不以这些旧入口为准。
 
 ### 4.1 原始字节测试入口
 
@@ -194,7 +194,32 @@ DEV_ONLY 表名与库名不得当作正式 SC-1 命名（收口草案第 0 节�
 
 这条路径上的主体始终是 `byte[]`。`Utf8StructureTransform` 与 `RequiredStructureCheck` 不是必经环节。非 UTF-8、含 `0x00`、随机字节和长度为 0 的数组都必须能进入保存，不得先被文本解析或 `字段=值` 结构检查挡掉。
 
-现有 `DevOnlyChainRunner`、`FictionalMessageSource`、`DevOnlyPayload` 和内存 Pipeline 不能代替上述正式能力。正式链路尚未实现。要执行本节测试，必须先取得 Java 实施授权。本轮不实现这些类。
+现有 `DevOnlyChainRunner`、`FictionalMessageSource`、`DevOnlyPayload` 和内存 Pipeline 不能代替上述正式能力。Java 契约、JDBC 适配和 Worker 串行核验已经按显式调用实现。要在数据库上执行本节测试，仍须单独的 DDL 授权和开发服务器写入授权。单元测试通过不等于容量验证通过。
+
+变更前没有这条正式保存链路。变更后的调用关系如下。数据库表仍是规划中的，本图不表示已经建表或已经写入。
+
+```mermaid
+sequenceDiagram
+    participant Caller as 显式调用方[新增]
+    participant Trip as RawPayloadRoundTrip[新增]
+    participant Store as RawPayloadStore[新增]
+    participant Mysql as MysqlRawPayloadStore[新增]
+    participant Db as MySQL[外部][规划中]
+
+    Caller->>Trip: byte[]
+    alt null
+        Trip-->>Caller: 访问存储前明确失败
+    else 非 null，包含长度 0
+        Trip->>Store: save
+        Store->>Mysql: 实现
+        Mysql->>Db: INSERT setBytes [规划中]
+        Db-->>Mysql: 提交成功、回滚完成或提交结果未知
+        Mysql-->>Trip: 仅明确成功带 raw_payload_ref
+        Trip->>Store: read
+        Mysql->>Db: SELECT getBytes [规划中]
+        Trip-->>Caller: 长度、Arrays.equals、SHA-256
+    end
+```
 
 空数组与 null 的验收以收口草案为准，写在第 5 节 T10、T11 和第 9 节。
 
