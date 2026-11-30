@@ -38,7 +38,7 @@
 
 ## 3. 实际统计 SQL
 
-对每一张分表执行的语句是：
+下面的 SQL 是单表示例。`FROM` 里的 `trade_storage_00` 只代表循环中的一张表。实际执行覆盖 `trade_storage_00` 到 `trade_storage_99` 全部 100 张，不是只查 `_00`。
 
 ```sql
 SELECT source_system, MAX(payload_length)
@@ -46,7 +46,7 @@ FROM trade_storage_00
 GROUP BY source_system;
 ```
 
-`trade_storage_00` 逐张换成 `trade_storage_01` 直到 `trade_storage_99`。没有 `WHERE`。没有同时取 `COUNT(*)`。四个只读连接并行执行，单次 `read_timeout` 为 120 秒。全部 100 张完成用了约 379 秒。
+执行时把 `trade_storage_00` 逐张换成 `trade_storage_01` 直到 `trade_storage_99`。没有 `WHERE`。没有同时取 `COUNT(*)`。四个只读连接并行执行，单次 `read_timeout` 为 120 秒。全部 100 张完成用了约 379 秒。
 
 另有一次只针对 `trade_storage_00` 的计时查询，形式是：
 
@@ -154,7 +154,7 @@ GROUP BY source_system;
 
 ## 11. 本轮：四个最大值落在哪一行
 
-定位语句对每一张 `trade_storage_00` 到 `trade_storage_99` 执行。`EXPLAIN` 显示 `type=ALL`，单张约检查 92 万行。这和上一轮 `MAX` 同级，所以只做这一次定位，并发降到 2。100 张约 113 秒返回。没有读取 `content`。
+定位语句对每一张 `trade_storage_00` 到 `trade_storage_99` 执行。下面仍是单表示例，不是只查 `_00`。`EXPLAIN` 显示 `type=ALL`，单张约检查 92 万行。这和上一轮 `MAX` 同级，所以只做这一次定位，并发降到 2。100 张约 113 秒返回。没有读取 `content`。
 
 ```sql
 SELECT source_system, id, HEX(payload_sha256), received_time, payload_length,
