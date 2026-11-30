@@ -2,7 +2,7 @@
 
 - 状态：只读证据。不决定 C，不选择列类型，不授权实施。
 - 执行 Agent：`571a6023-144a-44e6-bc93-d4210265009a`
-- 执行时间：2026-11-30 15:30–15:47（UTC+8）
+- 执行时间：容量扫描是 2026-11-30 15:30–15:47（UTC+8）。同日稍后的 Outbox 定向核验见第 12 节，没有重扫这 100 张分表。
 - 原工程：`/Users/waynegao/Workspace/projects/pbzProjects/trade-flow`，当时 HEAD `f261de83`。本轮没有改它的代码、配置或样本。
 - 目标工程：`/Users/waynegao/Workspace/projects/learn/mtx-data-platform`
 - 旧系统 trade-flow 的表不是 V2 的目标结构。
@@ -20,7 +20,7 @@
 | 美团外卖 | 3 | 77224 | 1 | 热 BLOB `OCTET_LENGTH(content)=77224` |
 | 京东秒送 | 4 | 257398 | 8 | 8 个归档切片都读到 257398 |
 
-另外有来源编号 `0`（代码里的“未知”）2 行，最长 223683。内容类型是历史主数据快照，不是堂食、京东、美团或淘宝闪购。全库字节数最大的仍然是京东那 8 行。
+另外有来源编号 `0`（代码里的“未知”）2 行，最长 223683。内容类型是历史主数据快照，不是堂食、京东、美团或淘宝闪购。在这 100 张分表里，字节数最大的仍然是京东那 8 行。这个范围不是整个 MySQL 实例。
 
 `investigation/round-01/payload-samples/` 在磁盘上不存在。四个来源的文件数都是 0，SHA-256 没有可计算的文件。
 
@@ -81,7 +81,7 @@ P50、P90、P95、P99 本轮没有计算。精确分位数要给约 9266 万个�
 | 对象 | 本轮看到的事实 | 为什么没有把它的长度算进来 |
 | --- | --- | --- |
 | `trade_analytics` 里的 `payload_sha256`、`payload_json` | 哈希列，或死信表上的 JSON | 不是原始正文。JSON 长度没有查询 |
-| `mtx_message_outbox.payload` | 类型 `longblob`。`table_rows` 估算约 39.8 万，数据长度估算约 2.7 GiB。当前仓库源码搜不到这张表 | 不能证明它是或不是原文副本。本轮没有扫描它。这是未覆盖范围，不是“里面没有原文” |
+| `mtx_message_outbox.payload` | 上一轮只看到 `trade_flow` 里该列类型是 `longblob`，`table_rows` 估算约 39.8 万，`data_length` 估算约 2.7 GiB。这两个数都是估算。定向核验见第 12 节 | 不纳入 A。脚本里的 `payload` 是待发消息编码，不是入站原始报文。没有长度字段，不能把 `data_length` 当成正文字节总和 |
 | Doris 各事实表的 `src_*_payload_sha256` | `char` 或 `varchar` | 只是哈希引用 |
 | Doris `platform_raw`、`member_platform_raw` | `varchar(128)` | 字段上限 128 字符，不是完整报文。没有读取字段值 |
 
@@ -131,7 +131,7 @@ GROUP BY source_system;
 | 3 | 美团外卖 | 31038667 | 0 | 159 | 77224 | 3602.19 | 3 | 0 | 0 | 0 | 2026-08-22 15:00:01.027 | 2026-11-30 15:43:25.400 | 5732887 | 25305780 |
 | 4 | 京东秒送 | 9006336 | 0 | 191 | 257398 | 8520.02 | 77962 | 1337 | 0 | 0 | 2026-09-02 11:29:21.028 | 2026-11-30 15:43:39.128 | 2234362 | 6771974 |
 
-五组合计 92661519 行。非空 92661519，空 0。热 BLOB 与本地归档相加等于各来源记录数。
+92661519 是这 100 张元数据分表上五个 `source_system` 分组的记录数合计。它不是 MySQL 实例的总记录数，也不包含 `mtx_message_outbox`、事件表或 Doris。非空 92661519，空 0。热 BLOB 与本地归档相加等于各来源记录数。
 
 堂食：不能从 `source_system` 分出来。文件样本也不存在。堂食单独的记录数、最大字节数都未验证。
 
@@ -209,7 +209,7 @@ P50、P90、P95、P99：未执行，不是近似值。
 | 淘宝闪购 22687 | `MAX` 仍是 22687，归档切片仍是 22687 | 再次确认 |
 | 富智云 176940，1 条 | `MAX` 仍是 176940，大于等于这个长度的富智云行仍是 1 条 | 再次确认。它仍不是堂食最大值 |
 | 富智云归档文件缺失 | 目录仍是空的 | 维持未测到介质字节数 |
-| 全库记录数未统计 | 本轮已统计，见第 6 节 | 补上，不改旧文件里的原句 |
+| 全库记录数未统计 | 已统计的是 100 张 `trade_storage` 分表的五组合计 92661519，不是整个 MySQL 实例 | 范围见第 6 节。Outbox 不计入这个数 |
 | 未单列来源 0 | 2 行，最长 223683，内容类型是历史快照 | 新观察到的事实。不把它归进四个渠道 |
 | 样本文件曾导出 | 目录现在不存在 | 不能用旧文件名或旧长度充当本轮磁盘证据 |
 
@@ -219,7 +219,7 @@ P50、P90、P95、P99：未执行，不是近似值。
 
 ### A. 历史实际观测值
 
-可以采用的是第 6 节和第 7 节的 MySQL 元数据统计，以及第 7 节里实际读到的热 BLOB 和归档切片长度。文件样本没有观测值。Doris 没有原始正文观测值。富智云和来源 0 的归档介质字节数没有观测值。
+A 的完成边界是 `trade_flow.trade_storage_00` 到 `trade_storage_99` 的 `payload_length`，加上第 7 节实际读到的热 BLOB 和归档切片。92661519 只属于这个范围。文件样本没有观测值。Doris 没有原始正文观测值。富智云和来源 0 的归档介质字节数没有观测值。`mtx_message_outbox.payload` 不纳入 A，理由见第 12 节。
 
 ### B. 技术容量验证
 
@@ -236,6 +236,45 @@ P50、P90、P95、P99：未执行，不是近似值。
 3. 堂食不能从现有来源编号拆出。
 4. 富智云 176940、未知来源 223683 和 223301 的归档文件不在授权主机的归档根下。
 5. P50、P90、P95、P99 未计算。
-6. `mtx_message_outbox.payload` 未扫描。
+6. 本轮没有重新连上 MySQL，所以没有重读 `mtx_message_outbox` 的线上 DDL，也没有按 topic 统计行数。不需要为了 A 去读取 `payload`。
 7. 第 20 名 226776 是否还有未列入表中的并列行，未再计数。
-8. B 和 C 都未验证、未批准。
+8. B 和 C 都未验证、未批准。`max_allowed_packet` 仍然只是当时读到的服务器变量，不是技术容量上限。
+
+## 12. Outbox 定向核验
+
+这一节是容量扫描之后的补充。没有重跑第 5 节的 100 张分表统计，没有 `SELECT payload`，没有读取 BLOB。
+
+### 12.1 本轮数据库
+
+尝试用只读账号连接上一轮同一个隧道 `127.0.0.1:13306`。MySQL 返回 `ERROR 1045 (28000): Access denied for user 'flink_cdc'@'localhost' (using password: YES)`。只试了一次，没有改服务器，没有继续重试。因此本轮没有执行 `SHOW CREATE TABLE`、`SHOW TABLE STATUS`、`EXPLAIN` 或任何行数查询。
+
+上一轮已经查过、本轮没有重跑的元数据是：库 `trade_flow`，表 `mtx_message_outbox`，列 `payload` 的类型是 `longblob`，字段注释为空。`information_schema.tables.table_rows` 约 398390，`data_length` 约 2887204864 字节。这两个都是估算。`data_length` 是表占用的估算，包含索引和其他列，不能当成 `payload` 字节总和。上一轮没有查 `oms` 或其他库是否还有同名表，本轮也没有补查。
+
+### 12.2 源码
+
+trade-flow 仓库里搜不到 `mtx_message_outbox`。`trade-common/pom.xml` 依赖的是 `com.mtx.core:mtx-messaging:1.1.1`。本机 Maven 仓库只有这个版本的 `.lastUpdated`，没有 jar，所以没有反编译 1.1.1。
+
+同名表的建表脚本和写入代码在 `sample_repository/ruoyi-common/mtx-messaging`，组件版本是 1.3.0。该仓库历史里，这张表随 messaging 1.2.0 出现。1.3.0 不能直接当成 trade-flow 所声明的 1.1.1 已加载的类。下面的判断只覆盖已经读到的 1.3.0 源码。
+
+| 证据 | 路径 | 说明 |
+| --- | --- | --- |
+| 建表 | `sample_repository/ruoyi-common/mtx-messaging/src/main/resources/mtx-messaging/mysql/outbox.sql` | 注释写的是发布应用业务库里的 Outbox，和业务写入共用本地事务。`payload LONGBLOB NOT NULL`。主键是 `(expiry_partition, message_id)`。没有 `source_system`、`storage_id`、`payload_sha256` 或长度列。同文件还有 `mtx_message_delivery`，那张表没有 `payload` |
+| 写入 | `KafkaOutbox.publish` | `INSERT INTO mtx_message_outbox` 写入调用方传入的 `byte[] payload`，同时写入 `topic`、`message_id`、`published_at`、`expires_at` |
+| 编码 | `KafkaFallback.saveToOutbox` | 调用 `codec.encode(message)` 后再交给 `publish`。失败信息是“Outbox 消息无法编码” |
+| 编码规则 | `MessageCodec.encode` | `byte[]` 原样返回，`String` 按 UTF-8 取字节，其他对象用 Jackson 写成 JSON |
+| trade-flow 分析通知 | `AnalysisEventDeliveryService` 约第 162 行 | `publisher.publish(ANALYSIS_EVENT_CHANNEL, message)`。通道在 `TradeMessagingConstants` 里是 Redis `channel:trade-analysis-event`，不是这张 MySQL Outbox |
+| 运输消息内容 | `AnalysisEventTransportMessage` | 类注释写明消息只定位已经持久化的原文，不携带业务原文。字段有 `storageId` 和 `storageSha256` |
+| trade-flow Kafka 通知 | `PickupKafkaConfiguration.afterCommit` | 发布的是 `PickupTaskWakeup`。该记录只有 `taskId`、`source`、`type`、`attempts`、`dueMillis`，注释写明查询参数和结果仍在 MySQL |
+| Analytics 装配 | `TradeAnalyticsApplication` | `excludeName` 排除了 `KafkaFallbackAutoConfiguration`。按当前源码，这条 Kafka 发布不走 Outbox |
+
+Ingress 的 `TradeIngressApplication` 没有排除 `KafkaFallbackAutoConfiguration`。当前源码里没有找到 Ingress 把供应商原始请求体传给 `KafkaOutbox.publish` 的调用。
+
+### 12.3 判定
+
+`mtx_message_outbox.payload` 在已读到的 1.3.0 组件里保存的是待发送消息的编码结果，不是入站供应商原始报文的存储表。它不纳入 A。
+
+和 `trade_storage` 没有相同的 SHA-256 或 Storage ID 列，不能按这两列判断重复。已读到的 trade-flow 调用也不会把原始正文放进这张表，所以不把两边的长度相加。`MessageCodec` 对 `byte[]` 会原样保存；如果另有未读到的调用方传入原始字节，那些字节可能和 Storage 重复。当前 trade-flow 源码里没有这种调用。这是源码边界，不是线上 topic 清单。
+
+不需要为了 A 补充这张表的历史长度。表脚本没有长度字段。要得到长度只能读 `payload`，本轮禁止这样做。`data_length` 也不能拿来填这个空缺。
+
+若以后要核对线上表是不是这份 1.3.0 脚本、以及 `topic` 和发送状态的分布，需要一次新的只读授权连接，只查非正文列。那一次仍然不要读取 `payload`。

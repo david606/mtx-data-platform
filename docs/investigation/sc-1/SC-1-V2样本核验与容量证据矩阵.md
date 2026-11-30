@@ -168,9 +168,19 @@ B 仍不能写成一个数。类型上限和旧系统局部 2MiB、4MiB 拒绝�
 | --- | --- | --- |
 | 样本目录 | `trade-flow/investigation/` 仍不存在。四来源文件数都是 0，SHA-256 计算数是 0 | 第 2 节“目录缺失”再次成立。不补文件名，不补哈希 |
 | 四个渠道最大值 | 重新扫完 `trade_storage_00` 到 `_99` 的 `payload_length`。富智云 176940 仍是 1 行，淘宝闪购 22687 仍是 1 行，美团 77224 仍是 1 行，京东 257398 仍是 8 行 | 第 3 节的四个最大值得到再次确认 |
-| 全库记录数 | 五组合计 92661519。来源 0 有 2 行，最长 223683，内容类型是历史主数据快照 | 这是新观察。不把来源 0 归进堂食或四个渠道 |
+| `trade_storage` 100 张分表的记录数 | 五个 `source_system` 合计 92661519。这不是整个 MySQL 实例的记录数。来源 0 有 2 行，最长 223683，内容类型是历史主数据快照 | 不把来源 0 归进堂食或四个渠道。Outbox 不计入这个数，见第 8 节 |
 | 正文介质 | 美团热 BLOB、淘宝闪购归档、京东 8 个归档切片与 `payload_length` 一致。富智云归档文件仍不在 | 第 3 节的介质结论维持 |
 | Doris | `trade_warehouse` 没有完整原始正文字段 | 不把 Doris 事实表长度加进 A |
 | 分位数 | 未计算 | 不写入 A |
 | B | 未做写入或读回验证 | 仍不能写成一个数 |
 | C | 未批准 | 不根据 257398 或其他历史最大值决定 C |
+
+## 8. Outbox 是否进入 A
+
+`trade_flow.mtx_message_outbox.payload` 不纳入 A。
+
+已读到的写入实现是 messaging 组件 1.3.0 的 Kafka 降级 Outbox：`KafkaFallback.saveToOutbox` 先用 `MessageCodec.encode` 编码待发消息，再由 `KafkaOutbox.publish` 插入 `payload`。编码规则是字节数组原样保存、字符串按 UTF-8、其他对象写成 JSON。建表脚本没有 `storage_id`、`payload_sha256` 或长度列。trade-flow 自己的源码没有这张表，也没有把供应商原始报文写入它的调用。Ingress 的分析通知走 Redis，运输对象 `AnalysisEventTransportMessage` 的注释写明不携带业务原文。
+
+上一轮的约 39.8 万行和约 2.7 GiB 仍是 `information_schema` 估算。`data_length` 不是 `payload` 字节总和。本轮登录被拒绝，没有重读线上 DDL，也没有为了补长度去读 BLOB。
+
+A 的完成边界仍是 `trade_storage_00` 到 `trade_storage_99` 的 `payload_length`。样本目录仍然缺失，SHA-256 仍然没有可计算的文件。B 仍未验证。C 仍未批准。`max_allowed_packet` 不是技术容量上限。
