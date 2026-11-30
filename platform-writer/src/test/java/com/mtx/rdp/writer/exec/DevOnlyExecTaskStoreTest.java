@@ -119,6 +119,21 @@ class DevOnlyExecTaskStoreTest {
     }
 
     @Test
+    void integrityStateWithoutDuplicateCodeDoesNotReread() {
+        Script script = new Script();
+        script.insertFailure = new SQLException("foreign key", "23000", 1452);
+
+        ExecCreateResult result = new DevOnlyExecTaskStore(connection(script)).create(
+                new ExecTaskDraft("Key-A", "sync", RawPayloadRef.generate()), MOMENT);
+
+        assertInstanceOf(ExecCreateResult.DefiniteFailure.class, result);
+        assertEquals(1, script.sql.stream().filter(sql -> sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)).count());
+        assertEquals(1, script.inserts);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+    }
+
+    @Test
     void duplicateKeyWithoutCommittedRowIsNotSuccess() {
         Script script = new Script();
         script.duplicateInsert = true;
@@ -323,6 +338,9 @@ class DevOnlyExecTaskStoreTest {
     private static int updateCount(Script script, String sql) throws SQLException {
         if (sql.equals(DevOnlyExecSql.INSERT_TASK)) {
             script.inserts++;
+            if (script.insertFailure != null) {
+                throw script.insertFailure;
+            }
             if (script.duplicateInsert) {
                 throw new SQLException("duplicate", "23000", DevOnlyExecSql.DUPLICATE_KEY);
             }
@@ -406,6 +424,7 @@ class DevOnlyExecTaskStoreTest {
         private int rollbacks;
         private boolean closed;
         private boolean duplicateInsert;
+        private SQLException insertFailure;
         private int claimUpdateCount = 1;
         private int taskCompleteCount = 1;
         private int attemptCompleteCount = 1;

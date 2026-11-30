@@ -16,12 +16,13 @@ import java.time.Clock;
 import java.time.Instant;
 
 /**
- * 一次显式的 DEV_ONLY 领取和执行。
+ * 一次 DEV_ONLY 领取和执行。
  * <pre>
- * 1. 默认不运行。调用方必须先通过启动保护，再调用 runOnce。
+ * 1. runOnce 只接受 DevOnlyExecEntry 发出的许可。没有许可不能领取。
  * 2. 领取提交结果未知时不读原文，不调用 Pipeline，也不写成失败。
- * 3. 读取失败和摘要不一致都不调用 Pipeline。Pipeline 结果只记录实际返回值。
- * 4. 停机后不再领取。已经进入本次执行的任务仍按本次结果完成。
+ * 3. 读取失败、摘要缺失、摘要异常和摘要不一致都不调用 Pipeline。Pipeline 结果只记录实际返回值。
+ * 4. 完成提交结果未知时不再次完成，也不重放 Pipeline。
+ * 5. 停机后不再领取。已经进入本次执行的任务仍按本次结果完成。
  * </pre>
  */
 public final class DevOnlyExecWorker {
@@ -76,7 +77,10 @@ public final class DevOnlyExecWorker {
         stopped = true;
     }
 
-    public DevOnlyExecRunResult runOnce() {
+    DevOnlyExecRunResult runOnce(DevOnlyExecEntry.Permit permit) {
+        if (permit == null) {
+            throw new IllegalArgumentException("缺少已通过的启动许可");
+        }
         if (stopped) {
             return result(DevOnlyExecRunResult.Kind.STOPPED, "执行者已停机", null, false);
         }
@@ -105,15 +109,25 @@ public final class DevOnlyExecWorker {
         RawPayloadReadResult read;
         try {
             read = payloads.read(claimed.rawPayloadRef());
-        } catch (RuntimeException exception) {
+        } catch (RuntimeException ignored) {
             return finishWithoutPipeline(claimed, PAYLOAD_READ, "按引用读取失败", null, null);
         }
-        if (read instanceof RawPayloadReadResult.Failed || read instanceof RawPayloadReadResult.Missing) {
+        if (!(read instanceof RawPayloadReadResult.Found found)) {
             return finishWithoutPipeline(claimed, PAYLOAD_READ, "按引用读取失败", null, null);
         }
-        byte[] payload = ((RawPayloadReadResult.Found) read).payload();
-        byte[] sha256 = PayloadSha256.digest(payload);
-        PayloadDigestExpectation expected = digests.expectedFor(claimed.rawPayloadRef());
+        byte[] payload = found.payload();
+        byte[] sha256;
+        try {
+            sha256 = PayloadSha256.digest(payload);
+        } catch (RuntimeException ignored) {
+            return finishWithoutPipeline(claimed, PAYLOAD_DIGEST, "摘要校验失败", payload.length, null);
+        }
+        PayloadDigestExpectation expected;
+        try {
+            expected = digests.expectedFor(claimed.rawPayloadRef());
+        } catch (RuntimeException ignored) {
+            return finishWithoutPipeline(claimed, PAYLOAD_DIGEST, "摘要校验失败", payload.length, sha256);
+        }
         if (expected == null || !expected.matches(payload.length, sha256)) {
             return finishWithoutPipeline(claimed, PAYLOAD_DIGEST, "读回长度或摘要不一致", payload.length, sha256);
         }

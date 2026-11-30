@@ -8,6 +8,7 @@ import com.mtx.rdp.core.pipeline.PipelineOutcome;
 public record DevOnlyExecRunResult(Kind kind, String detail, PipelineOutcome pipelineOutcome, boolean pipelineInvoked) {
 
     public enum Kind {
+        LAUNCH_REJECTED,
         STOPPED,
         IDLE,
         CLAIM_COMMIT_UNKNOWN,

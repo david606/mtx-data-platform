@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -45,7 +46,7 @@ class DevOnlyExecWorkerTest {
         Harness harness = harness(calls, PipelineOutcome.SUCCEEDED);
         when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.failed("按引用读取失败"));
 
-        DevOnlyExecRunResult result = harness.worker.runOnce();
+        DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.READ_FAILED, result.kind());
         assertFalse(result.pipelineInvoked());
@@ -63,7 +64,7 @@ class DevOnlyExecWorkerTest {
         when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
         harness.expectation = new PayloadDigestExpectation(1, new byte[PayloadDigestExpectation.SHA256_LENGTH]);
 
-        DevOnlyExecRunResult result = harness.worker.runOnce();
+        DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.DIGEST_FAILED, result.kind());
         assertEquals(0, calls.get());
@@ -80,7 +81,7 @@ class DevOnlyExecWorkerTest {
         when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
         harness.expectation = expectation(BODY);
 
-        DevOnlyExecRunResult result = harness.worker.runOnce();
+        DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.PIPELINE_FAILED, result.kind());
         assertEquals(PipelineOutcome.WRITER_FAILED, result.pipelineOutcome());
@@ -97,7 +98,7 @@ class DevOnlyExecWorkerTest {
         when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
         harness.expectation = expectation(BODY);
 
-        DevOnlyExecRunResult result = harness.worker.runOnce();
+        DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.PIPELINE_SUCCEEDED, result.kind());
         ExecCompletion completion = completion(harness.tasks);
@@ -114,7 +115,7 @@ class DevOnlyExecWorkerTest {
         org.mockito.Mockito.doReturn(new ExecClaimResult.CommitUnknown("领取提交结果未知", false))
                 .when(harness.tasks).claim(anyString(), any());
 
-        DevOnlyExecRunResult result = harness.worker.runOnce();
+        DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.CLAIM_COMMIT_UNKNOWN, result.kind());
         assertFalse(result.pipelineInvoked());
@@ -137,7 +138,7 @@ class DevOnlyExecWorkerTest {
         Harness harness = harness(new AtomicInteger(), PipelineOutcome.SUCCEEDED);
         harness.worker.stop();
 
-        DevOnlyExecRunResult result = harness.worker.runOnce();
+        DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.STOPPED, result.kind());
         verify(harness.tasks, never()).claim(anyString(), any());
@@ -147,6 +148,100 @@ class DevOnlyExecWorkerTest {
     void workerIsNotASpringBean() {
         assertEquals(0, DevOnlyExecWorker.class.getAnnotations().length);
         assertEquals(0, DevOnlyExecLaunchGuard.class.getAnnotations().length);
+        assertEquals(0, DevOnlyExecEntry.class.getAnnotations().length);
+    }
+
+    @Test
+    void rejectedLaunchDoesNotClaim() {
+        Harness harness = harness(new AtomicInteger(), PipelineOutcome.SUCCEEDED);
+
+        DevOnlyExecRunResult disabled = DevOnlyExecEntry.runOnce(
+                false, "LOCAL", "DEV_ONLY", "127.0.0.1", 3306, "mtx_rdp_dev_only", harness.worker);
+        DevOnlyExecRunResult company = DevOnlyExecEntry.runOnce(
+                true, "COMPANY", "DEV_ONLY", "127.0.0.1", 3306, "mtx_rdp_dev_only", harness.worker);
+
+        assertEquals(DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, disabled.kind());
+        assertEquals(DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, company.kind());
+        assertFalse(disabled.pipelineInvoked());
+        verify(harness.tasks, never()).claim(anyString(), any());
+    }
+
+    @Test
+    void allowedLaunchCanClaim() {
+        AtomicInteger calls = new AtomicInteger();
+        Harness harness = harness(calls, PipelineOutcome.SUCCEEDED);
+        when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
+        harness.expectation = expectation(BODY);
+
+        DevOnlyExecRunResult result = run(harness);
+
+        assertEquals(DevOnlyExecRunResult.Kind.PIPELINE_SUCCEEDED, result.kind());
+        verify(harness.tasks, times(1)).claim(anyString(), any());
+    }
+
+    @Test
+    void missingExpectationDoesNotCallPipeline() {
+        AtomicInteger calls = new AtomicInteger();
+        Harness harness = harness(calls, PipelineOutcome.SUCCEEDED);
+        when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
+
+        DevOnlyExecRunResult result = run(harness);
+
+        assertEquals(DevOnlyExecRunResult.Kind.DIGEST_FAILED, result.kind());
+        assertEquals(0, calls.get());
+        assertNull(completion(harness.tasks).pipelineOutcome());
+    }
+
+    @Test
+    void digestProviderFailureDoesNotCallPipeline() {
+        AtomicInteger calls = new AtomicInteger();
+        Harness harness = harness(calls, PipelineOutcome.SUCCEEDED);
+        when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
+        harness.digests = reference -> {
+            throw new IllegalStateException("摘要源不可用");
+        };
+
+        DevOnlyExecRunResult result = run(harness);
+
+        assertEquals(DevOnlyExecRunResult.Kind.DIGEST_FAILED, result.kind());
+        assertFalse(result.pipelineInvoked());
+        assertNull(result.pipelineOutcome());
+        assertEquals(0, calls.get());
+        ExecCompletion completion = completion(harness.tasks);
+        assertEquals(DevOnlyExecWorker.PAYLOAD_DIGEST, completion.failureCategory());
+        assertNull(completion.pipelineOutcome());
+        assertEquals(BODY.length, completion.payloadLength());
+    }
+
+    @Test
+    void invalidReadDoesNotCallPipeline() {
+        AtomicInteger calls = new AtomicInteger();
+        Harness harness = harness(calls, PipelineOutcome.SUCCEEDED);
+        when(harness.payloads.read(any())).thenReturn(null);
+
+        DevOnlyExecRunResult result = run(harness);
+
+        assertEquals(DevOnlyExecRunResult.Kind.READ_FAILED, result.kind());
+        assertEquals(0, calls.get());
+        assertNull(completion(harness.tasks).pipelineOutcome());
+    }
+
+    @Test
+    void completeCommitUnknownDoesNotRepeatPipelineOrUpdate() {
+        AtomicInteger calls = new AtomicInteger();
+        Harness harness = harness(calls, PipelineOutcome.SUCCEEDED);
+        when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
+        harness.expectation = expectation(BODY);
+        org.mockito.Mockito.doReturn(new ExecCompleteResult.CommitUnknown("完成提交结果未知", false))
+                .when(harness.tasks).complete(any());
+
+        DevOnlyExecRunResult result = run(harness);
+
+        assertEquals(DevOnlyExecRunResult.Kind.COMPLETE_COMMIT_UNKNOWN, result.kind());
+        assertEquals(PipelineOutcome.SUCCEEDED, result.pipelineOutcome());
+        assertEquals(1, calls.get());
+        verify(harness.tasks, times(1)).complete(any());
+        verify(harness.tasks).discardConnection();
     }
 
     private static ExecCompletion completion(DevOnlyExecTaskStore tasks) {
@@ -157,6 +252,11 @@ class DevOnlyExecWorkerTest {
 
     private static PayloadDigestExpectation expectation(byte[] body) {
         return new PayloadDigestExpectation(body.length, PayloadSha256.digest(body));
+    }
+
+    private static DevOnlyExecRunResult run(Harness harness) {
+        return DevOnlyExecEntry.runOnce(
+                true, "LOCAL", "DEV_ONLY", "127.0.0.1", 3306, "mtx_rdp_dev_only", harness.worker);
     }
 
     private static Harness harness(AtomicInteger calls, PipelineOutcome outcome) {
@@ -183,8 +283,9 @@ class DevOnlyExecWorkerTest {
                         ? WriteResult.failed("写入失败")
                         : WriteResult.accepted("ok")),
                 Clock.fixed(NOW, ZoneOffset.UTC));
+        harness.digests = ref -> harness.expectation;
         harness.worker = new DevOnlyExecWorker(
-                tasks, payloads, harness.pipeline, ref -> harness.expectation, "dev-only-exec", harness.clock);
+                tasks, payloads, harness.pipeline, ref -> harness.digests.expectedFor(ref), "dev-only-exec", harness.clock);
         return harness;
     }
 
@@ -194,6 +295,7 @@ class DevOnlyExecWorkerTest {
         private final SinglePassPipeline pipeline;
         private final Clock clock;
         private PayloadDigestExpectation expectation;
+        private PayloadDigestCheck digests;
         private DevOnlyExecWorker worker;
 
         private Harness(

@@ -29,8 +29,6 @@ import java.time.Instant;
  */
 public final class DevOnlyExecTaskStore {
 
-    private static final String DUPLICATE_STATE = "23000";
-
     private final Connection connection;
 
     private boolean closed;
@@ -425,7 +423,7 @@ public final class DevOnlyExecTaskStore {
     }
 
     private static boolean duplicate(SQLException exception) {
-        return exception.getErrorCode() == DevOnlyExecSql.DUPLICATE_KEY || DUPLICATE_STATE.equals(exception.getSQLState());
+        return exception.getErrorCode() == DevOnlyExecSql.DUPLICATE_KEY;
     }
 
     @FunctionalInterface

@@ -1,6 +1,7 @@
 # DEV_ONLY Task / Worker Java 最小闭环实现报告
 
-- 记录时间：2026-11-30 20:16 +0800
+- 记录时间：2026-11-30 20:16 +0800，加固记录于 2026-11-30 20:35 +0800
+- 加固基线：`7d6bbca4b0d7bff9a9aa5047aff77a41f6c5481c`
 - 工作区基线：`b9eeaff`（`docs(task): 记录 DEV_ONLY 任务表的建表与结构验收`）
 - 设计基线：[DEV_ONLY-Task-Worker本机闭环设计与DDL草案.md](DEV_ONLY-Task-Worker本机闭环设计与DDL草案.md)
 - 建表验收：[DEV_ONLY-Task-Worker建表执行与结构验收报告.md](DEV_ONLY-Task-Worker建表执行与结构验收报告.md)
@@ -45,6 +46,7 @@
 
 - `DevOnlyExecWorkerId`
 - `DevOnlyExecLaunchGuard`
+- `DevOnlyExecEntry`
 - `DevOnlyExecWorker`
 - `DevOnlyExecRunResult`
 - `PayloadDigestCheck`
@@ -73,22 +75,25 @@ sequenceDiagram
 
 ### 3.2 变更后
 
-调用方必须先通过启动保护，再显式调用 `runOnce`。本轮没有提供会打开数据库的 `main`。
+调用方只能通过 `DevOnlyExecEntry.runOnce` 进入执行。入口先做启动保护，通过后才把内部许可交给 Worker。本轮没有提供会打开数据库的 `main`。
 
 ```mermaid
 sequenceDiagram
     participant Caller as 显式调用方 [外部]
-    participant Guard as DevOnlyExecLaunchGuard [新增]
-    participant Worker as DevOnlyExecWorker [新增]
-    participant Store as DevOnlyExecTaskStore [新增]
+    participant Entry as DevOnlyExecEntry [新增]
+    participant Guard as DevOnlyExecLaunchGuard [复用]
+    participant Worker as DevOnlyExecWorker [修改]
+    participant Store as DevOnlyExecTaskStore [修改]
     participant Db as MySQL mtx_rdp_dev_only [外部]
     participant Payload as RawPayloadStore [复用]
     participant Pipe as SinglePassPipeline [复用]
-    Caller->>Guard: placement、scope、主机、端口、库名
+    Caller->>Entry: 启用条件、placement、scope、主机、端口、库名
+    Entry->>Guard: 校验
     alt 保护拒绝
-        Guard-->>Caller: 不允许执行
+        Guard-->>Entry: 不允许
+        Entry-->>Caller: LAUNCH_REJECTED，不领取
     else 保护允许
-        Caller->>Worker: runOnce
+        Entry->>Worker: runOnce(许可)
         Worker->>Store: claim
         Store->>Db: SELECT FOR UPDATE SKIP LOCKED
         Store->>Db: SELECT raw_payload_ref
@@ -100,7 +105,7 @@ sequenceDiagram
             Worker-->>Caller: 不读原文，不调用 Pipeline
         else 提交成功且领到任务
             Worker->>Payload: read(RawPayloadRef)
-            alt 读取失败或摘要不一致
+            alt 读取失败、摘要异常或摘要不一致
                 Worker->>Store: complete FAILED，pipeline_outcome 为空
             else 摘要一致
                 Worker->>Pipe: execute
@@ -117,9 +122,10 @@ sequenceDiagram
 | 节点 | 状态 | 模块 | 职责 |
 | --- | --- | --- | --- |
 | 显式调用方 | [外部] | 未选定 | 本轮没有 Spring 启动入口。后续验收时由单独授权的调用方传入连接和预期摘要 |
-| `DevOnlyExecLaunchGuard` | [新增] | `app-worker` | 判断显式启用、`LOCAL`、`DEV_ONLY`、回环地址、3306、`mtx_rdp_dev_only` |
-| `DevOnlyExecWorker` | [新增] | `app-worker` | 一次领取、读原文、校验摘要、调用 Pipeline、完成 |
-| `DevOnlyExecTaskStore` | [新增] | `platform-writer` | 创建、领取、完成的 JDBC 与事务 |
+| `DevOnlyExecEntry` | [新增] | `app-worker` | 唯一执行入口。保护未通过时不调用 Worker |
+| `DevOnlyExecLaunchGuard` | [复用] | `app-worker` | 判断显式启用、`LOCAL`、`DEV_ONLY`、回环地址、3306、`mtx_rdp_dev_only` |
+| `DevOnlyExecWorker` | [修改] | `app-worker` | 只接受入口发出的许可后，才领取、读原文、校验摘要、调用 Pipeline 和完成 |
+| `DevOnlyExecTaskStore` | [修改] | `platform-writer` | 创建、领取、完成的 JDBC 与事务。重复键只认错误码 1062 |
 | Task 契约类型 | [新增] | `platform-core` | 状态、请求键、创建比较、领取和完成结果 |
 | MySQL 两张执行表 | [外部] | 已建表 | `dev_only_exec_task`、`dev_only_exec_attempt` |
 | `RawPayloadStore` | [复用] | `platform-writer` 实现，`platform-core` 接口 | 按引用读取原文 |
@@ -132,7 +138,7 @@ sequenceDiagram
 
 状态只有 `PENDING`、`RUNNING`、`SUCCEEDED`、`FAILED`。允许的流转是 `PENDING → RUNNING`、`RUNNING → SUCCEEDED`、`RUNNING → FAILED`。`ExecCompletion` 只接受后两种终态。
 
-`request_key` 用 `String.equals`。`ExecTaskDraft` 不 trim、不转小写、不做 Unicode 规范化。`Key-A`、`key-a` 和带尾随空格的 `Key-A ` 互不相同。创建比较只看 `task_type` 与 `raw_payload_ref`。相同键且参数一致返回已有任务；参数不同返回冲突。唯一键冲突按错误码 `1062` 或 SQLState `23000` 识别后，再读已提交行并比较。没有读到行时返回明确失败。SQL 不使用 `ON DUPLICATE KEY UPDATE`。
+`request_key` 用 `String.equals`。`ExecTaskDraft` 不 trim、不转小写、不做 Unicode 规范化。`Key-A`、`key-a` 和带尾随空格的 `Key-A ` 互不相同。创建比较只看 `task_type` 与 `raw_payload_ref`。相同键且参数一致返回已有任务；参数不同返回冲突。唯一键冲突只按 MySQL 错误码 `1062` 识别，然后重读已提交行并比较 `task_type` 与 `raw_payload_ref`。没有读到行时返回明确失败。SQLState `23000` 但错误码不是 `1062` 时按普通持久化失败回滚，不再读取。SQL 不使用 `ON DUPLICATE KEY UPDATE`。
 
 标识字节使用 `RawPayloadRef.toBytes()`。`worker_id` 在每个 `DevOnlyExecWorker` 实例构造时用 `UUID.randomUUID().toString()` 生成一次，同实例内的线程共用这一文本。
 
@@ -190,11 +196,11 @@ sequenceDiagram
 
 ## 7. 原文摘要与启动保护
 
-预期长度和 SHA-256 由 `PayloadDigestCheck` 按引用提供。两张执行表和 SC-1 原文表都没有这两列，所以本轮不新增列，也不把正文写入 Task 或 Attempt。预期缺失或与读回字节不一致时，写 `PAYLOAD_DIGEST`，不调用 Pipeline。读取异常、缺失或失败写 `PAYLOAD_READ`，说明固定为“按引用读取失败”，不带 SQL 或异常原文。
+预期长度和 SHA-256 由 `PayloadDigestCheck` 按引用提供。两张执行表和 SC-1 原文表都没有这两列，所以本轮不新增列，也不把正文写入 Task 或 Attempt。读取返回空、缺失、失败或抛出运行时异常时，写 `PAYLOAD_READ`，不调用 Pipeline。预期缺失、长度或摘要不一致、摘要计算或摘要提供器抛出运行时异常时，写 `PAYLOAD_DIGEST`，不调用 Pipeline。说明不带异常原文。完成事务返回提交结果未知时，只关闭连接并返回，不再次调用 `complete`，也不重放 Pipeline。
 
 `PAYLOAD_READ` 和 `PAYLOAD_DIGEST` 是本轮 DEV_ONLY 分类文本，不是已接受错误码。
 
-`DevOnlyExecLaunchGuard` 不是 Spring Bean，也不打开连接。默认 `explicitlyEnabled=false` 时拒绝。`COMPANY`、`PRODUCTION`、非 `DEV_ONLY`、非回环主机、非 3306、非 `mtx_rdp_dev_only` 都拒绝。`127.0.0.1`、`localhost`、`::1` 在其余条件满足时允许。`DevOnlyExecWorker` 与保护类都没有 Spring 注解，组件扫描不会创建它们。`WorkerApplication` 的默认启动仍只加载既有上下文。
+`DevOnlyExecEntry` 是唯一公开执行方法。它先调用 `DevOnlyExecLaunchGuard`。未显式启用、placement 不是 `LOCAL`、scope 不是 `DEV_ONLY`、主机不是 `127.0.0.1` / `localhost` / `::1`、端口不是 3306 或数据库不是 `mtx_rdp_dev_only` 时，返回 `LAUNCH_REJECTED`，不领取。通过后才创建只由入口持有的许可，并调用包内可见的 `DevOnlyExecWorker.runOnce`。普通调用方不能自己创建这个许可。入口、保护和 Worker 都没有 Spring 注解。`WorkerApplication` 的默认启动仍只加载既有上下文，不打开数据库连接。
 
 停机后 `runOnce` 不再领取。已经完成本次 `claim` 并进入执行的任务，仍按本次结果完成。重启不扫描 `RUNNING`，不重领，不重放。
 
@@ -235,6 +241,28 @@ sequenceDiagram
 
 结束时间：2026-11-30 20:25:47 +0800。结果：`BUILD SUCCESS`。`DevOnlyExecTaskStoreTest` 13 通过，0 失败。这次没有重跑 `app-worker` 全量测试。
 
+加固后再次执行：
+
+```bash
+./mvnw -B -pl platform-core,platform-writer,app-worker -am test
+```
+
+结束时间：2026-11-30 20:35:01 +0800。结果：`BUILD SUCCESS`，总耗时 43.984 秒。
+
+| 模块 | Surefire 结果 |
+| --- | --- |
+| `platform-common` | 31 通过 |
+| `platform-core` | 25 通过 |
+| `platform-messaging` | 6 条中 5 通过、1 跳过 |
+| `platform-connector` | 12 通过 |
+| `platform-transform` | 5 通过 |
+| `platform-quality` | 3 通过 |
+| `platform-writer` | 42 通过，其中 `DevOnlyExecTaskStoreTest` 14 |
+| `platform-pipeline` | 18 通过 |
+| `app-worker` | 91 条中 90 通过、1 跳过，其中 `DevOnlyExecWorkerTest` 14、`DevOnlyExecLaunchGuardTest` 2 |
+
+跳过项仍是 `DevOnlyKafkaLiveTest` 与 `DevOnlyRawPayloadProbeLiveTest`，环境变量没有打开。`git diff --check` 退出码为 0。没有新增 Maven 依赖，也没有执行全仓库 `./mvnw -B clean verify`。
+
 JDBC 测试使用进程内 `Proxy` 替身。Worker 测试用 Mockito 替身替换存储和原文读取，Pipeline 使用真实 `SinglePassPipeline` 与桩阶段。测试没有连接 `127.0.0.1:3306`。
 
 `git diff --check` 退出码为 0。新增文件是未跟踪文件，已单独检查行尾空白，没有命中。`git diff --stat` 为空，因为没有已跟踪文件被修改。
@@ -268,6 +296,6 @@ JDBC 测试使用进程内 `Proxy` 替身。Worker 测试用 Mockito 替身替�
 - 预期摘要不在表中。真实验收必须由调用方按 `raw_payload_ref` 提供 `PayloadDigestExpectation`。缺失预期会完成成 `FAILED`，不能当成跳过校验。
 - 领取 `commit()` 已成功但恢复自动提交失败时，任务可能停在 `RUNNING`。本实现不自动恢复、不重领、不重放。
 - 正式 Worker 执行权、租约和代次仍待单独 ADR。本实现不把 DEV_ONLY 单次执行升级为该模型。
-- SQLState `23000` 比错误码 `1062` 宽。非重复键的完整性错误也会走“再读已提交行”的路径；没有读到行时仍是明确失败，不会当成创建成功。
-- 启动保护是纯判断。它不会被默认启动调用。后续验收需要一个显式调用方，在保护通过后自己打开连接并调用 `runOnce`。
+- 启动许可的构造器是私有的，普通调用不能绕过入口。反射仍能碰到这个构造器，但那不是支持的调用路径。
+- 后续验收仍要由显式调用方打开连接，并调用 `DevOnlyExecEntry.runOnce`。默认 Spring 启动不会做这件事。
 - 普通单表读写仍是显式 SQL。工程没有 MyBatis-Plus 会话和统一事务管理器，本轮不新建这套设施。后续若要让普通读写进入 MyBatis-Plus，需要先有独立决策，并让显式 SQL 加入同一个事务管理器。
