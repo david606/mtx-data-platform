@@ -1,25 +1,143 @@
 # Stage C 第一轮架构骨架落地路线与端到端链路规划
 
-- 状态：工程盘点与实施规划。不是代码实施，不关闭任何 IR，不修改已接受 ADR
-- 基线：`bb5004c30231`
-- 范围：只读当前仓库源码、POM 和测试。不连接数据库，不连接开发服务器，不改 Java
+- 状态：工程盘点与实施规划。2026-11-30 起，第 1.1 节记录已经落地的单次内存编排；其余路线仍是建议
+- 基线：`bb5004c30231`。第 1.1 节的代码基线是 `6fd2b41fc959fb8395be06eed363c73c9c913f21` 之后的本轮实现
+- 范围：第 1 节至第 10 节最初只读仓库。第 1.1 节对应当前代码，不关闭任何 IR，不修改已接受 ADR
 
-本文不重复 Stage A、Stage B 和 IR 调查。已有边界仍以 [Stage C 正式落地前实现边界与最小切片规划](Stage-C-正式落地前实现边界与最小切片规划.md) 为准。该文第 11 节仍写现在不开始 Stage C 正式代码，并且不授权下一轮写 Java。本文件不改那一节。下面的路线是建议。标成「建议」的项都还不是用户已经批准的决定。
+本文不重复 Stage A、Stage B 和 IR 调查。已有边界仍以 [Stage C 正式落地前实现边界与最小切片规划](Stage-C-正式落地前实现边界与最小切片规划.md) 为准。该文第 11 节仍写当时不开始 Stage C 正式代码。本文件不改那一节。除第 1.1 节已经实现的内存编排外，下面的路线仍是建议。
+
+## 1.1 单次内存编排实现进度（2026-11-30）
+
+本轮只实现一条不落库的单次链路。`WorkerApplication` 的默认启动没有挂上这条链路。`DevOnlySingleExecution` 和 `DorisStreamLoadWriter` 保持原样。
+
+已实现：
+
+- `platform-core` 定义阶段契约、报文副本和统一结果。
+- `InMemoryMessageConnector` 复制原始字节。
+- `Utf8StructureTransform` 只区分合法 UTF-8 文本和解析失败。
+- `RequiredStructureCheck` 只检查文本里是否有一段「字段名=非空值」。
+- `InMemoryRecordWriter` 把通过质量检查的数据留在内存。
+- `SinglePassPipeline` 按输入校验、Connector、Transform、Quality、Writer 的顺序编排，失败即停止。
+
+未实现：Task 持久化、Create-or-Get、DeliveryIdentity、SourceEventIdentity、Worker Claim、Takeover、Fencing、自动重试、Kafka offset、原文数据库、正式 Doris 写入、Pipeline DAG、Quartz、DolphinScheduler、Flink、Spark、完整质量规则引擎和金额标准化。
+
+变更前，正式单次编排不存在。DEV_ONLY 链路仍是 `DevOnlyChainMain` 调用 `DevOnlySingleExecution`，其中没有 Quality 阶段。
+
+```mermaid
+sequenceDiagram
+    participant Main as DevOnlyChainMain [复用]
+    participant Exec as DevOnlySingleExecution [复用]
+    participant Core as ContractVersionUniqueness [复用]
+    participant Pass as DevOnlyFieldPassthrough [复用]
+    participant Doris as DorisStreamLoadWriter [复用]
+
+    Main->>Exec: 固定夹具和两个函数
+    Exec->>Core: resolve
+    Core-->>Exec: 未解析则停止
+    Exec->>Pass: 透传字段
+    Exec->>Doris: 解析成功后写入测试表
+```
+
+变更后的正常执行：
+
+```mermaid
+sequenceDiagram
+    participant Caller as 调用方 [外部]
+    participant Pipe as SinglePassPipeline [新增]
+    participant Conn as ConnectorStage [新增]
+    participant Trans as TransformStage [新增]
+    participant Qual as QualityStage [新增]
+    participant Write as WriterStage [新增]
+
+    Caller->>Pipe: PipelineInput
+    Pipe->>Conn: 本次 PipelineExecutionContext
+    Conn-->>Pipe: IngestedPayload
+    Pipe->>Trans: 接入结果
+    Trans-->>Pipe: TransformedPayload
+    Pipe->>Qual: 结构化结果
+    Qual-->>Pipe: Passed
+    Pipe->>Write: 质量通过的数据
+    Write-->>Pipe: 内存回执
+    Pipe-->>Caller: SUCCEEDED
+```
+
+Transform 失败时，Quality 和 Writer 不会被调用。
+
+```mermaid
+sequenceDiagram
+    participant Pipe as SinglePassPipeline [新增]
+    participant Conn as ConnectorStage [新增]
+    participant Trans as TransformStage [新增]
+    participant Qual as QualityStage [新增]
+    participant Write as WriterStage [新增]
+
+    Pipe->>Conn: 本次上下文
+    Conn-->>Pipe: IngestedPayload
+    Pipe->>Trans: 接入结果
+    Trans-->>Pipe: 解析失败
+    Note over Qual,Write: 不调用
+    Pipe-->>Pipe: TRANSFORM_FAILED
+```
+
+Quality 拒绝时不调用 Writer。
+
+```mermaid
+sequenceDiagram
+    participant Pipe as SinglePassPipeline [新增]
+    participant Qual as QualityStage [新增]
+    participant Write as WriterStage [新增]
+
+    Pipe->>Qual: TransformedPayload
+    Qual-->>Pipe: Rejected
+    Note over Write: 不调用
+    Pipe-->>Pipe: QUALITY_REJECTED
+```
+
+Writer 失败时返回 `WRITER_FAILED`。前面的阶段已经完成，没有重试。
+
+```mermaid
+sequenceDiagram
+    participant Pipe as SinglePassPipeline [新增]
+    participant Qual as QualityStage [新增]
+    participant Write as WriterStage [新增]
+
+    Pipe->>Qual: TransformedPayload
+    Qual-->>Pipe: Passed
+    Pipe->>Write: 质量通过的数据
+    Write-->>Pipe: 写入失败
+    Pipe-->>Pipe: WRITER_FAILED
+```
+
+节点清单：
+
+| 节点 | 状态 | 模块 | 职责 |
+| --- | --- | --- | --- |
+| `SinglePassPipeline` | 新增 | platform-pipeline | 单次顺序编排 |
+| 阶段契约和 `PipelineExecutionResult` | 新增 | platform-core | 输入、输出和结果 |
+| `InMemoryMessageConnector` | 新增 | platform-connector | 复制内存报文 |
+| `Utf8StructureTransform` | 新增 | platform-transform | UTF-8 文本转换 |
+| `RequiredStructureCheck` | 新增 | platform-quality | 最小结构检查 |
+| `InMemoryRecordWriter` | 新增 | platform-writer | 内存写入 |
+| `DevOnlySingleExecution` | 复用 | platform-pipeline | DEV_ONLY 夹具执行，行为不变 |
+| `DorisStreamLoadWriter` | 复用 | platform-writer | DEV_ONLY Stream Load，未接入本链路 |
+| `WorkerApplication` | 复用 | app-worker | 默认启动仍只启动 Spring |
+
+对既有 DEV_ONLY 链路没有影响。调用方可以在 `app-worker` 的测试里装配四个内存实现；默认启动不会执行它们。
 
 ## 1. 当前代码实现状态
 
-十个模块都在根 POM 的 `<modules>` 里。没有 `platform-persistence` 或 `platform-scheduler`。`platform-quality` 只有 POM，没有 Java 源文件。
+十个模块都在根 POM 的 `<modules>` 里。没有 `platform-persistence` 或 `platform-scheduler`。`platform-quality` 在第 1.1 节之后有最小结构检查，没有质量规则引擎。
 
 | 模块 | 目标职责 | 当前实现 | 实现程度 | 缺失内容 | 下一步 |
 | --- | --- | --- | --- | --- | --- |
 | `platform-common` | 无框架的公共类型 | `ApplicationRole`、`StartupChecklist`、`StartupReport`、`PlatformConfigurationException`、`RuntimeModeConfirmationParser` | 部分实现 | 没有报文、任务或金额类型 | 保持无 Spring。不把业务流程放进来 |
-| `platform-core` | 纯业务规则 | `ContractVersionUniqueness` 及契约标识类型。不选择快照，不访问存储 | 部分实现 | 没有金额观察、任务身份、执行权 | 复用已有解析。不在这里加 JDBC |
+| `platform-core` | 纯业务规则 | `ContractVersionUniqueness`。另有单次编排的阶段契约，见第 1.1 节 | 部分实现 | 没有金额观察、任务身份、执行权 | 复用已有解析。不在这里加 JDBC |
 | `platform-messaging` | Kafka 接入与消费 | `devonly` 包：`DevOnlyRawMessageSender`、`DevOnlyRawMessageReceiver`。POM 有 `kafka-clients` | DEV_ONLY 实现 | 没有消费组、正式 offset 规则 | 不把测试主题改成正式主题 |
-| `platform-connector` | 外部平台协议 | `simulation` 包：`FictionalMessageSource`、`InMemoryRawMessageStore` | DEV_ONLY 实现 | 没有 POS、京东、美团、淘宝闪购解析器 | 内存库没有进入 DEV_ONLY 主链，先保持孤立 |
-| `platform-transform` | 标准化 | `DevOnlyFieldPassthrough`，原样返回字符串 | DEV_ONLY 实现 | 没有金额标准化或版本化规则 | 不把透传写成 ADR-0003 |
-| `platform-quality` | 质量规则 | 无 Java | 尚未实现 | 规则、结果类型、调用方都没有 | P2 再加。现在不建空规则框架 |
-| `platform-writer` | 目标存储写入 | `devonly` 的 `DorisStreamLoadWriter`。POM 说明仍写未包含 Doris 客户端 | DEV_ONLY 实现 | 没有正式 ODS 表、没有 MySQL 原文适配器 | 正式写入仍被未决事项挡住 |
-| `platform-pipeline` | 组织处理流程 | `DevOnlySingleExecution`。只依赖 common 与 core，用调用方传入的函数做透传和写入 | DEV_ONLY 实现 | 没有正式单次编排类型 | 下一轮建议先把这条缝抽成不落库的正式编排 |
+| `platform-connector` | 外部平台协议 | `simulation` 包仍是 DEV_ONLY。另有 `InMemoryMessageConnector`，只复制内存报文 | 部分实现 | 没有 POS、京东、美团、淘宝闪购解析器 | 内存库没有进入 DEV_ONLY 主链，先保持孤立 |
+| `platform-transform` | 标准化 | `DevOnlyFieldPassthrough` 仍是 DEV_ONLY。`Utf8StructureTransform` 只做 UTF-8 文本解析 | 部分实现 | 没有金额标准化或版本化规则 | 不把透传或 UTF-8 解析写成 ADR-0003 |
+| `platform-quality` | 质量规则 | `RequiredStructureCheck`，只检查一段字段文本 | 最小实现 | 没有规则引擎 | 不把这次检查写成完整质量规则 |
+| `platform-writer` | 目标存储写入 | `DorisStreamLoadWriter` 仍是 DEV_ONLY。`InMemoryRecordWriter` 只写内存 | 部分实现 | 没有正式 ODS 表、没有 MySQL 原文适配器 | 正式 Doris 写入仍未接入 |
+| `platform-pipeline` | 组织处理流程 | `DevOnlySingleExecution` 仍是 DEV_ONLY。`SinglePassPipeline` 做单次内存编排 | 部分实现 | 没有 DAG、重试或持久化执行 | 保持只依赖 common 与 core |
 | `app-admin` | 管理入口 | `AdminApplication` 只启动 Spring。`AdminProcessStartup` 做启动核对。`AdminDemoDiagnosticCatalog` 是诊断目录 | 仅接口/骨架 | 没有配置或任务管理 API | 不参与报文链路 |
 | `app-worker` | 执行装配 | `WorkerApplication.main` 只调用 `SpringApplication.run`。插件 `mainClass` 也是它。DEV_ONLY 链路在 `DevOnlyChainMain` | 部分实现 | 默认启动不消费、不写库 | 正式装配不要挂进默认启动 |
 

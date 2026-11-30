@@ -88,7 +88,7 @@ class ModuleArchitectureTest {
         assertEquals(messagingDependencies(), actual.get("platform-messaging"));
         assertEquals(connectorDependencies(), actual.get("platform-connector"));
         assertEquals(withJunit(internal("platform-common", "platform-core")), actual.get("platform-transform"));
-        assertEquals(internal("platform-common", "platform-core"), actual.get("platform-quality"));
+        assertEquals(withJunit(internal("platform-common", "platform-core")), actual.get("platform-quality"));
         assertEquals(withJunit(internal("platform-common", "platform-core")), actual.get("platform-writer"));
         assertEquals(withJunit(internal("platform-common", "platform-core")), actual.get("platform-pipeline"));
         assertEquals(adminDependencies(), actual.get("app-admin"));
