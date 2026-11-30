@@ -1,9 +1,9 @@
 # DEV_ONLY Task / Worker 本机闭环设计与 DDL 草案
 
 - 状态：草案，待审查。不是 ADR，不是已批准的正式执行权模型。
-- 基线：`3eede3f255afb88544d8ff6a249f582a7d99f1b0`
+- 基线：`c669de3cffbf4019902646f8ced05cd31946e805`
 - 日期：2026-11-30
-- 本轮只修订文档。未改 Java，未改 Maven 依赖，未连接数据库，未执行 DDL。
+- 本轮修订文档，并撤销基线提交里两处与本任务无关的 Javadoc。未改 Java 业务代码，未改 Maven 依赖，未连接数据库，未执行 DDL。
 
 范围只限本机库 `mtx_rdp_dev_only`。表名使用 `dev_only_exec_` 前缀。不复用 `dev_only_task`、`dev_only_task_run`、`dev_only_raw_message` 和 `dev_only_raw_payload_probe`。不创建正式原文表，不把原文正文写入任务表，不决定 SC-1 正文列类型。不引入 `CURRENT`、`RETRY_WAITING`、租约、代次或自动重试。不增加 `spring-boot-starter-web`，不新增 Maven 模块。现有 Pipeline 四阶段规则保持不变。
 
@@ -21,10 +21,10 @@
 | Worker 生命周期 | 启动类没有执行循环 | 停机边界 | 以后做显式循环，不进默认启动。本轮不写代码 |
 | Pipeline | `SinglePassPipeline` 已有四阶段 | 没有 Task 驱动 | 只有领取事务明确提交成功后才调用 |
 | 执行记录 | 夹具运行表 | 不能和任务终态绑在同一事务 | 新表 `dev_only_exec_attempt`。一个任务本轮只一行 |
-| 失败处理 | Pipeline 有阶段结果 | 未落库 | 阶段失败写成 `FAILED`。提交结果未知不写成 `FAILED` |
+| 失败处理 | Pipeline 有阶段结果 | 未落库 | Pipeline 阶段失败写成 `FAILED` 并记下实际 `PipelineOutcome`。读取或摘要失败也写成 `FAILED`，但 `pipeline_outcome` 为空。提交结果未知不写成 `FAILED` |
 | 进程重启 | 无 | 崩溃后的 `RUNNING` 没有归属 | 不自动重领，不自动重放 |
 | SC-1 引用 | `RawPayloadRef.toBytes()` | 任务表还没有这一列 | `raw_payload_ref BINARY(16)`，字节序与现有引用相同 |
-| 创建幂等 | 无 | 重复请求可能插两行 | `request_key` 按 `utf8mb4_bin` 精确匹配 |
+| 创建幂等 | 无 | 重复请求可能插两行 | `request_key` 使用 `utf8mb4_0900_bin`。大小写和尾部空格都参与比较 |
 | Admin | 无 Web，也无任务入口 | 创建和查询 | 以后用 Java 入口。本轮不加 Web 依赖 |
 
 来源系统和接入时间没有已确认的持久化字段。收口草案排除把它们放进原文表。本草案不新增这两列。`PipelineInput.sourceName` 仍只留在内存调用里。
@@ -46,13 +46,25 @@ Attempt 每个 Task 仅一行，是本轮 DEV_ONLY 单次执行约束。它不�
 | `PENDING` | 没有 `worker_id`、`started_at`、`finished_at`、`failure_category`、`failure_detail` |
 | `RUNNING` | 有 `worker_id` 和 `started_at`。没有 `finished_at` 和失败信息 |
 | `SUCCEEDED` | 有 `worker_id`、`started_at`、`finished_at`。没有失败信息 |
-| `FAILED` | 有 `worker_id`、`started_at`、`finished_at` 和 `failure_category` |
+| `FAILED` | 有非空 `worker_id`、`started_at`、`finished_at` 和非空 `failure_category` |
 
 | Attempt | 必须满足 |
 | --- | --- |
-| 未完成 | `finished_at`、`outcome`、`failure_category`、`failure_detail` 都为空 |
-| `SUCCEEDED` | 有 `finished_at`，`outcome='SUCCEEDED'`，没有失败信息 |
-| `FAILED` | 有 `finished_at`，`outcome='FAILED'`，`failure_category` 非空 |
+| 未完成 | `finished_at`、`outcome`、`failure_category`、`failure_detail`、`pipeline_outcome` 都为空 |
+| `SUCCEEDED` | 有 `finished_at`，`outcome='SUCCEEDED'`，没有失败信息，`pipeline_outcome='SUCCEEDED'` |
+| `FAILED`，Pipeline 已执行 | 有 `finished_at`，`outcome='FAILED'`，`failure_category` 非空，`pipeline_outcome` 是这次调用实际返回的非成功结果 |
+| `FAILED`，Pipeline 未执行 | 有 `finished_at`，`outcome='FAILED'`，`failure_category` 非空，`pipeline_outcome` 为空 |
+
+失败不一定发生在 Pipeline 内。四种终态来源如下。
+
+| 情况 | Task | Attempt.`pipeline_outcome` |
+| --- | --- | --- |
+| 原文读取失败 | `FAILED`，失败分类非空 | 空。此时没有 `PipelineOutcome` |
+| 原文摘要或长度校验失败 | `FAILED`，失败分类非空 | 空。校验发生在调用 Pipeline 之前 |
+| Pipeline 阶段执行失败 | `FAILED`，失败分类与实际结果对应 | 写入 `SinglePassPipeline` 实际返回的 `PipelineOutcome` 名称 |
+| Pipeline 成功 | `SUCCEEDED` | 必须是实际成功结果，当前枚举名是 `SUCCEEDED` |
+
+`pipeline_outcome` 只记录已经产生的结果。读取失败、摘要失败或长度校验失败不得填写任何占位值，也不得把成功结果写进去凑约束。`CHECK` 只能限制空值形态，不能证明某个非空值确实来自一次 Pipeline 调用。这一条由完成事务的写入方保证。
 
 读回后的 `payload_length` 和 `payload_sha256` 可以在 Attempt 仍未完成时写入。它们不是终态字段。
 
@@ -79,9 +91,19 @@ Task 与 Attempt 的终态和失败分类必须在同一个完成事务里一起
 
 `request_key` 只用于创建请求幂等。它不是业务事件身份，不是原文去重键，也不能代替 `raw_payload_ref`。
 
-比较语义是精确匹配，区分大小写。列使用 `utf8mb4_bin`，不继承库或表的默认排序规则。应用层使用 `String.equals`，不把键转成小写。因此 `Key-A` 与 `key-a` 是两个不同的请求键，可以各自创建任务。只有字符完全相同才算同一个键。
+比较语义是精确匹配。大小写不同视为不同键，尾部空格也参与比较。应用层使用 `String.equals`，不调用 `trim`，不转成小写，也不做 Unicode 规范化。只有字符完全相同才算同一个键。
 
-创建参数在本草案里是 `task_type` 与 `raw_payload_ref`。`created_at` 不参与比较。`worker_id`、`status`、`outcome` 和 `failure_category` 也使用 `utf8mb4_bin`。完成条件里的执行者比较，以及 `CHECK` 里的状态字面量，都不沿用库默认排序规则。
+列类型保持 `VARCHAR(64)`，显式使用 `utf8mb4_0900_bin`，不继承库或表的默认排序规则。MySQL 8.0 参考手册写明：`utf8mb4_bin` 的 `PAD_ATTRIBUTE` 是 `PAD SPACE`，比较时忽略尾部空格；`utf8mb4_0900_bin` 从 8.0.17 起提供，`PAD_ATTRIBUTE` 是 `NO PAD`，尾部空格和其他字符一样参与比较。ADR-0005 的服务器版本是 8.0.46，手册范围内包含这个排序规则。本轮没有连接数据库，也没有查询 `INFORMATION_SCHEMA.COLLATIONS`。获准实施时必须先确认该排序规则存在且 `PAD_ATTRIBUTE` 为 `NO PAD`。不是这个值就停止，不退回 `utf8mb4_bin`。
+
+唯一索引 `uq_dev_only_exec_task_request` 使用列自身的排序规则。因此 `Key-A` 与 `key-a` 是两个键，`Key-A` 与末尾带一个空格的 `Key-A ` 也是两个键。读回后的值必须与原字符串 `String.equals` 为真，包括尾部空格。列必须是 `VARCHAR`，不能改成 `CHAR`。`CHAR` 在读出时会去掉尾部空格，读回值会和原键不一致。
+
+不选用 `VARBINARY`。`utf8mb4_0900_bin` 已经同时满足区分大小写和保留尾部空格。改成二进制列还要另外规定 UTF-8 编码、非法字节和 64 字符与字节长度的转换，本草案不引入这套规则。
+
+键超过 64 个字符时不得截断后再参与幂等比较。实施时如果服务器会静默截断超长键，必须停止。
+
+`worker_id`、`status`、`outcome`、`failure_category` 和 `pipeline_outcome` 也使用 `utf8mb4_0900_bin`。完成条件里的执行者比较，以及 `CHECK` 里的状态字面量，都不沿用库默认排序规则，也不把带尾部空格的状态当成同一个状态。
+
+创建参数在本草案里是 `task_type` 与 `raw_payload_ref`。`created_at` 不参与比较。`task_type` 不在唯一索引里，冲突比较由应用层对读回值做 `String.equals`。
 
 | 请求 | 结果 |
 | --- | --- |
@@ -194,7 +216,7 @@ WHERE task_id = ?
   AND outcome IS NULL;
 ```
 
-`outcome` 只能是 `SUCCEEDED` 或 `FAILED`，并且与 Task 的终态、失败分类相同。这条更新的影响行数也必须是 1。Task 或 Attempt 任一影响行数不是 1，回滚整个完成事务，两条语句的修改都不保留。然后才 `commit`。`commit` 抛错时按第 7 节处理，不再发下一条语句。
+`outcome` 只能是 `SUCCEEDED` 或 `FAILED`，并且与 Task 的终态、失败分类相同。`pipeline_outcome` 按上面的四种来源赋值：Pipeline 实际返回了结果才写入该枚举名，否则绑定 `NULL`。这条更新的影响行数也必须是 1。Task 或 Attempt 任一影响行数不是 1，回滚整个完成事务，两条语句的修改都不保留。然后才 `commit`。`commit` 抛错时按第 7 节处理，不再发下一条语句。
 
 停机时不再领取新任务。领取已经明确提交、进程仍在运行时，可以把当前任务做完并提交完成事务。进程消失后，行保持 `RUNNING`，不自动改回 `PENDING`，也不重放 Pipeline。
 
@@ -230,15 +252,15 @@ WHERE task_id = ?
 ```sql
 CREATE TABLE IF NOT EXISTS mtx_rdp_dev_only.dev_only_exec_task (
     task_id BINARY(16) NOT NULL,
-    request_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    request_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     task_type VARCHAR(32) NOT NULL,
-    status VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    status VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     raw_payload_ref BINARY(16) NOT NULL,
-    worker_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+    worker_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     created_at DATETIME(3) NOT NULL,
     started_at DATETIME(3) NULL,
     finished_at DATETIME(3) NULL,
-    failure_category VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+    failure_category VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     failure_detail VARCHAR(500) NULL,
     PRIMARY KEY (task_id),
     UNIQUE KEY uq_dev_only_exec_task_request (request_key),
@@ -252,68 +274,83 @@ CREATE TABLE IF NOT EXISTS mtx_rdp_dev_only.dev_only_exec_task (
             AND failure_detail IS NULL)
         OR (status = 'RUNNING'
             AND worker_id IS NOT NULL
+            AND worker_id <> ''
             AND started_at IS NOT NULL
             AND finished_at IS NULL
             AND failure_category IS NULL
             AND failure_detail IS NULL)
         OR (status = 'SUCCEEDED'
             AND worker_id IS NOT NULL
+            AND worker_id <> ''
             AND started_at IS NOT NULL
             AND finished_at IS NOT NULL
             AND failure_category IS NULL
             AND failure_detail IS NULL)
         OR (status = 'FAILED'
             AND worker_id IS NOT NULL
+            AND worker_id <> ''
             AND started_at IS NOT NULL
             AND finished_at IS NOT NULL
-            AND failure_category IS NOT NULL)
+            AND failure_category IS NOT NULL
+            AND failure_category <> '')
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS mtx_rdp_dev_only.dev_only_exec_attempt (
     attempt_id BINARY(16) NOT NULL,
     task_id BINARY(16) NOT NULL,
-    worker_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    worker_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     started_at DATETIME(3) NOT NULL,
     finished_at DATETIME(3) NULL,
-    outcome VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
-    failure_category VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+    outcome VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+    failure_category VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     failure_detail VARCHAR(500) NULL,
     payload_length INT UNSIGNED NULL,
     payload_sha256 BINARY(32) NULL,
-    pipeline_outcome VARCHAR(32) NULL,
+    pipeline_outcome VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     PRIMARY KEY (attempt_id),
     UNIQUE KEY uq_dev_only_exec_attempt_task (task_id),
     CONSTRAINT fk_dev_only_exec_attempt_task
-        FOREIGN KEY (task_id) REFERENCES dev_only_exec_task (task_id)
+        FOREIGN KEY (task_id) REFERENCES mtx_rdp_dev_only.dev_only_exec_task (task_id)
         ON DELETE RESTRICT
         ON UPDATE RESTRICT,
     CONSTRAINT chk_dev_only_exec_attempt_shape CHECK (
-        (finished_at IS NULL
+        (worker_id IS NOT NULL
+            AND worker_id <> ''
+            AND finished_at IS NULL
             AND outcome IS NULL
             AND failure_category IS NULL
-            AND failure_detail IS NULL)
-        OR (finished_at IS NOT NULL
+            AND failure_detail IS NULL
+            AND pipeline_outcome IS NULL)
+        OR (worker_id IS NOT NULL
+            AND worker_id <> ''
+            AND finished_at IS NOT NULL
             AND outcome IS NOT NULL
             AND outcome = 'SUCCEEDED'
             AND failure_category IS NULL
             AND failure_detail IS NULL
-            AND pipeline_outcome IS NOT NULL)
-        OR (finished_at IS NOT NULL
+            AND pipeline_outcome IS NOT NULL
+            AND pipeline_outcome = 'SUCCEEDED')
+        OR (worker_id IS NOT NULL
+            AND worker_id <> ''
+            AND finished_at IS NOT NULL
             AND outcome IS NOT NULL
             AND outcome = 'FAILED'
             AND failure_category IS NOT NULL
             AND failure_category <> ''
-            AND pipeline_outcome IS NOT NULL)
+            AND (pipeline_outcome IS NULL
+                OR (pipeline_outcome IS NOT NULL
+                    AND pipeline_outcome <> ''
+                    AND pipeline_outcome <> 'SUCCEEDED')))
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-任务表没有 `payload_bytes`。Attempt 的 `task_id` 引用 `dev_only_exec_task.task_id`。没有指向原文表的外键。
+任务表没有 `payload_bytes`。外键写成 `mtx_rdp_dev_only.dev_only_exec_task (task_id)`。没有指向原文表的外键。
 
 本轮不提供任务删除。外键使用 `ON DELETE RESTRICT` 和 `ON UPDATE RESTRICT`，不级联删除 Attempt。主键不更新。以后若有人直接删除仍有 Attempt 的任务行，数据库拒绝该删除。
 
-`CREATE TABLE IF NOT EXISTS` 在同名表已经存在时不会修改字段、索引、`CHECK` 或外键。实施前必须先检查两张目标表是否已经存在。不存在才允许按本节创建。已经存在时，对照本节核对字段、类型、排序规则、索引、`CHECK` 和外键。有任何不一致就停止。不自动 `DROP`，不自动 `ALTER`，也不覆盖。本轮不连接数据库，这项检查留到获准实施时做。
+`CREATE TABLE IF NOT EXISTS` 在同名表已经存在时不会修改字段、索引、`CHECK` 或外键。实施前必须先检查两张目标表是否已经存在，并确认 `utf8mb4_0900_bin` 的 `PAD_ATTRIBUTE` 是 `NO PAD`。不存在才允许按本节创建。已经存在时，对照本节核对字段、类型、排序规则、索引、`CHECK` 和外键。有任何不一致就停止。不自动 `DROP`，不自动 `ALTER`，也不覆盖。本轮不连接数据库，这项检查留到获准实施时做。
 
 ### 9.1 MySQL 8.0.46 的 CHECK
 
@@ -328,7 +365,13 @@ MySQL 的 `CHECK` 只在结果为 `FALSE` 时拒绝行。结果为 `UNKNOWN` 时
 - `finished_at` 有值且 `outcome` 为空。
 - `finished_at` 为空且 `outcome` 有值。
 
-成功分支要求失败信息为空。失败分支要求 `failure_category IS NOT NULL`。成功状态带上失败分类，或失败状态没有失败分类，结果都是 `FALSE`。未完成、`SUCCEEDED`、`FAILED` 三种合法形态分别使对应分支为 `TRUE`。
+成功分支要求失败信息为空，并要求 `pipeline_outcome IS NOT NULL AND pipeline_outcome = 'SUCCEEDED'`。`pipeline_outcome` 为空时，`IS NOT NULL` 已经是 `FALSE`，后面的等值比较即使是 `UNKNOWN`，整个成功分支仍是 `FALSE`。
+
+失败分支要求 `failure_category IS NOT NULL AND failure_category <> ''`。`failure_category` 为空时，前一个判断是 `FALSE`，空字符串比较带来的 `UNKNOWN` 不会让分支通过。`pipeline_outcome` 允许为空：`IS NULL` 为 `TRUE`。若它非空，则必须不是空字符串，也不是 `SUCCEEDED`。空字符串或成功结果使这个子表达式为 `FALSE`。因此读取失败和摘要失败可以不写 `pipeline_outcome`，不需要伪造一个结果来通过约束。
+
+Task 的 `status` 列是 `NOT NULL`，状态字面量比较不会因为 `NULL` 变成 `UNKNOWN`。Task 的失败分支同样先写 `failure_category IS NOT NULL`，再排除空字符串。Task 和 Attempt 凡是要求执行者的分支，都先写 `worker_id IS NOT NULL`，再写 `worker_id <> ''`。`NULL` 时前一个判断是 `FALSE`。
+
+成功状态带上失败分类，或失败状态没有失败分类，结果都是 `FALSE`。未完成、带成功结果的 `SUCCEEDED`、`pipeline_outcome` 为空的 `FAILED`、带实际非成功结果的 `FAILED`，分别使对应分支为 `TRUE`。`CHECK` 不证明非空的 `pipeline_outcome` 来自真实调用。
 
 ## 10. 测试清单
 
@@ -339,26 +382,32 @@ MySQL 的 `CHECK` 只在结果为 `FALSE` 时拒绝行。结果为 `UNKNOWN` 时
 3. 相同 `request_key` 且 `task_type`、`raw_payload_ref` 相同，返回已有任务，不插入第二行。
 4. 相同 `request_key` 但引用或类型不同，返回冲突，响应里不把旧任务当作成功结果。
 5. 不同 `request_key` 即使引用相同，也创建另一条任务。
-6. `Key-A` 与 `key-a` 是两个键。两者都可以插入，不会被唯一索引当成同一个请求。完全相同的键才走已有任务或冲突比较。
-7. 非法状态流转在写入前被拒绝。
-8. `PENDING` 带执行者、`RUNNING` 带结束时间、`FAILED` 没有失败分类，都违反对应 `CHECK`。
-9. Attempt 约束必须实际拒绝这些行，不能只凭文字说明：`finished_at` 有值而 `outcome` 为空；`finished_at` 为空而 `outcome` 有值；`outcome='SUCCEEDED'` 且 `failure_category` 非空；`outcome='FAILED'` 且 `failure_category` 为空。未完成、成功、失败三种合法形态分别可以写入。
-10. 领取使用 `created_at, task_id` 顺序，只锁一条 `PENDING`。
-11. 条件更新影响行数不是 1 时，领取事务回滚，Attempt 行不存在。
-12. 两个 Worker 并发领取同一条任务，只有一方提交成功。
-13. 领取事务提交前失败，任务仍是 `PENDING`。
-14. 领取 `commit` 抛错：不调用 Pipeline，不立即再领，不写成 `FAILED`，连接关闭，调用结果标成待人工核查。
-15. 只有领取提交明确成功后，Pipeline 才执行一次。
-16. Pipeline 成功后，任务和 Attempt 在同一事务写成 `SUCCEEDED`。
-17. Pipeline 阶段失败后，两边都写成 `FAILED`，失败分类与 `PipelineOutcome` 对应。
-18. 完成事务里，Task 条件是 `status='RUNNING' AND worker_id=?`。Attempt 条件是 `task_id=? AND worker_id=? AND finished_at IS NULL AND outcome IS NULL`。任一条影响行数不是 1，整个事务回滚。
-19. 完成 `commit` 抛错：不重放 Pipeline，不再次更新，不把未知结果改写成终态，连接关闭。
-20. Worker 停机后不再领取。已经提交领取且进程仍在时，当前任务可以完成。
-21. 进程退出后留下的 `RUNNING` 在重启后不被自动重领，Pipeline 不自动重放。
-22. 按 `raw_payload_ref` 读取原文。任务表不保存正文。长度和 SHA-256 记在 Attempt 上。
-23. `task_id` 与 `raw_payload_ref` 使用固定向量 `00112233-4455-4677-8899-aabbccddeeff`，字节为 `00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee ff`。
-24. 固定 `Instant` 写入 `DATETIME(3)` 时按 UTC 解释，不随 JVM 默认时区增减小时。
-25. 删除仍有 Attempt 的任务被 `RESTRICT` 拒绝。没有删除任务的业务入口。
+6. `Key-A` 与 `key-a` 是两个键。两者都可以插入，不会被唯一索引当成同一个请求。
+7. `Key-A` 与末尾带一个空格的 `Key-A ` 是两个键。读回值保留这个空格，并且与原字符串 `String.equals` 为真。
+8. 只有大小写和尾部空格都相同的键才走已有任务或冲突比较。
+9. 非法状态流转在写入前被拒绝。
+10. `PENDING` 带执行者、`RUNNING` 带结束时间、`FAILED` 没有失败分类或失败分类为空字符串，都违反对应 `CHECK`。
+11. Attempt 约束必须实际拒绝这些行，不能只凭文字说明：`finished_at` 有值而 `outcome` 为空；`finished_at` 为空而 `outcome` 有值；`outcome='SUCCEEDED'` 且 `failure_category` 非空；`outcome='FAILED'` 且 `failure_category` 为空；`outcome='SUCCEEDED'` 且 `pipeline_outcome` 为空；`outcome='FAILED'` 且 `pipeline_outcome` 为空字符串；`outcome='FAILED'` 且 `pipeline_outcome='SUCCEEDED'`。
+12. 三种合法 Attempt 可以写入：未完成且 `pipeline_outcome` 为空；`SUCCEEDED` 且 `pipeline_outcome='SUCCEEDED'`；`FAILED`、失败分类非空且 `pipeline_outcome` 为空。
+13. Pipeline 实际返回非成功结果时，`FAILED` 行可以写入该结果，例如 `WRITER_FAILED`。这个值必须来自该次调用，测试不得为了通过约束另造一个名字。
+14. 领取使用 `created_at, task_id` 顺序，只锁一条 `PENDING`。
+15. 条件更新影响行数不是 1 时，领取事务回滚，Attempt 行不存在。
+16. 两个 Worker 并发领取同一条任务，只有一方提交成功。
+17. 领取事务提交前失败，任务仍是 `PENDING`。
+18. 领取 `commit` 抛错：不调用 Pipeline，不立即再领，不写成 `FAILED`，连接关闭，调用结果标成待人工核查。
+19. 只有领取提交明确成功后，Pipeline 才执行一次。
+20. Pipeline 成功后，任务和 Attempt 在同一事务写成 `SUCCEEDED`，Attempt 的 `pipeline_outcome` 为 `SUCCEEDED`。
+21. 原文读取失败后，两边都写成 `FAILED`，Attempt 的 `pipeline_outcome` 为空。不调用 Pipeline。
+22. 原文摘要或长度校验失败后，两边都写成 `FAILED`，Attempt 的 `pipeline_outcome` 为空。不调用 Pipeline。
+23. Pipeline 阶段失败后，两边都写成 `FAILED`，`pipeline_outcome` 等于该次 `PipelineOutcome`，不得改成另一个枚举名。
+24. 完成事务里，Task 条件是 `status='RUNNING' AND worker_id=?`。Attempt 条件是 `task_id=? AND worker_id=? AND finished_at IS NULL AND outcome IS NULL`。任一条影响行数不是 1，整个事务回滚。
+25. 完成 `commit` 抛错：不重放 Pipeline，不再次更新，不把未知结果改写成终态，连接关闭。
+26. Worker 停机后不再领取。已经提交领取且进程仍在时，当前任务可以完成。
+27. 进程退出后留下的 `RUNNING` 在重启后不被自动重领，Pipeline 不自动重放。
+28. 按 `raw_payload_ref` 读取原文。任务表不保存正文。长度和 SHA-256 记在 Attempt 上。
+29. `task_id` 与 `raw_payload_ref` 使用固定向量 `00112233-4455-4677-8899-aabbccddeeff`，字节为 `00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee ff`。
+30. 固定 `Instant` 写入 `DATETIME(3)` 时按 UTC 解释，不随 JVM 默认时区增减小时。
+31. 删除仍有 Attempt 的任务被 `RESTRICT` 拒绝。没有删除任务的业务入口。外键引用的是 `mtx_rdp_dev_only.dev_only_exec_task(task_id)`。
 
 默认测试不连接生产库。连接本机库的测试必须单独打开，并且只允许 `mtx_rdp_dev_only`。
 
@@ -372,6 +421,9 @@ MySQL 的 `CHECK` 只在结果为 `FALSE` 时拒绝行。结果为 `UNKNOWN` 时
 6. `app-admin` 没有 Web 依赖。创建和查询的 HTTP 接口不在本草案里。
 7. Attempt 单行约束只属于这次 DEV_ONLY 单次执行，不能外推成正式重试模型。
 8. 现有 Pipeline 仍拒绝空原文，Transform 仍要求 UTF-8。非 UTF-8 原文会在阶段失败，本草案不改这四阶段。
+9. 读取失败和摘要失败的 `failure_category` 还没有已接受的正式错误码。本文只要求非空，不新增错误码。
+10. `CHECK` 不能证明非空 `pipeline_outcome` 来自真实的 Pipeline 调用。写入方不得伪造。
+11. 本轮没有在 MySQL 8.0.46 上查询 `utf8mb4_0900_bin` 的 `PAD_ATTRIBUTE`。实施前仍要核对，不一致就停止。
 
 ## 12. DDL 审查清单
 
@@ -380,8 +432,11 @@ MySQL 的 `CHECK` 只在结果为 `FALSE` 时拒绝行。结果为 `UNKNOWN` 时
 1. 目标库只有 `mtx_rdp_dev_only`。
 2. 表名是 `dev_only_exec_task` 与 `dev_only_exec_attempt`，不复用夹具表。
 3. 任务表没有原文正文，也没有原文表外键。
-4. `request_key`、`worker_id`、`status`、`outcome` 和 `failure_category` 的排序规则是 `utf8mb4_bin`。
-5. Attempt.`task_id` 外键指向 Task.`task_id`，删除和更新都是 `RESTRICT`。
-6. Attempt.`CHECK` 对 `outcome IS NULL` 的已完成行结果为 `FALSE`，不是 `UNKNOWN`。
-7. 同名表已存在且结构不一致时停止，不 `DROP`，不 `ALTER`。
-8. 本文仍然不是 Worker 执行权 ADR。
+4. `request_key` 的排序规则是 `utf8mb4_0900_bin`，`PAD_ATTRIBUTE` 是 `NO PAD`。`worker_id`、`status`、`outcome`、`failure_category` 和 `pipeline_outcome` 相同。
+5. 唯一索引按精确值约束。`Key-A`、`key-a` 和末尾多一个空格的 `Key-A ` 互不相同。
+6. Attempt.`task_id` 外键指向 `mtx_rdp_dev_only.dev_only_exec_task(task_id)`，删除和更新都是 `RESTRICT`。
+7. Attempt.`CHECK` 对 `outcome IS NULL` 的已完成行结果为 `FALSE`，不是 `UNKNOWN`。`SUCCEEDED` 必须有 `pipeline_outcome='SUCCEEDED'`。`FAILED` 允许 `pipeline_outcome` 为空。
+8. 同名表已存在且结构不一致时停止，不 `DROP`，不 `ALTER`。
+9. 时间列是 UTC 的 `DATETIME(3)`。`task_id`、`attempt_id` 和 `raw_payload_ref` 使用 `RawPayloadRef.toBytes()` 的大端 16 字节。
+10. 领取或完成的 `commit` 抛错仍是结果未知，不改写成终态，也不在该连接上继续执行。
+11. 本文仍然不是 Worker 执行权 ADR。
