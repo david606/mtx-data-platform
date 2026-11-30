@@ -3,6 +3,7 @@ package com.mtx.rdp.messaging.kafka;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -15,9 +16,11 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
  * 3. 不从 Key、Header 推导业务事件身份。
  * </pre>
  */
-public final class NonCommittingKafkaPoller implements ByteMessagePoller, AutoCloseable {
+public final class NonCommittingKafkaPoller implements ByteMessagePoller {
 
     private final Consumer<byte[], byte[]> consumer;
+
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     public NonCommittingKafkaPoller(Consumer<byte[], byte[]> consumer, String topic) {
         if (consumer == null) {
@@ -45,6 +48,9 @@ public final class NonCommittingKafkaPoller implements ByteMessagePoller, AutoCl
 
     @Override
     public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         consumer.close();
     }
 }

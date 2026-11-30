@@ -1,6 +1,7 @@
 package com.mtx.rdp.admin;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -15,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -26,6 +28,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 final class TemporaryNacos implements AutoCloseable {
 
     private static final String IMAGE = "nacos/nacos-server:v3.0.3";
+
+    private static final int NACOS_CLIENT_GRPC_OFFSET = 1000;
 
     private final String containerName;
 
@@ -89,7 +93,7 @@ final class TemporaryNacos implements AutoCloseable {
                 "mtx-rdp-nacos-stagec-" + suffix,
                 apiPort,
                 freePort(),
-                apiPort + 1000,
+                apiPort + NACOS_CLIENT_GRPC_OFFSET,
                 token(),
                 secret(24),
                 secret(24),
@@ -361,19 +365,31 @@ final class TemporaryNacos implements AutoCloseable {
     }
 
     private static int freeApiPort() throws IOException {
-        for (int attempt = 0; attempt < 20; attempt++) {
-            int apiPort = freePort();
-            int grpcPort = apiPort + 1000;
+        int lowest = 1024;
+        int highest = 65535 - NACOS_CLIENT_GRPC_OFFSET;
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        for (int attempt = 0; attempt < 64; attempt++) {
+            int apiPort = random.nextInt(lowest, highest + 1);
+            int grpcPort = Math.addExact(apiPort, NACOS_CLIENT_GRPC_OFFSET);
             if (grpcPort > 65535) {
                 continue;
             }
-            try (ServerSocket ignored = new ServerSocket(grpcPort)) {
+            if (bothBindable(apiPort, grpcPort)) {
                 return apiPort;
-            } catch (IOException busy) {
-                // 客户端把 gRPC 端口定为主端口加 1000，主端口不可用时换一个。
             }
         }
         throw new IOException("没有可用的 Nacos API 与 gRPC 端口对");
+    }
+
+    private static boolean bothBindable(int apiPort, int grpcPort) {
+        try (ServerSocket api = new ServerSocket();
+                ServerSocket grpc = new ServerSocket()) {
+            api.bind(new InetSocketAddress("127.0.0.1", apiPort));
+            grpc.bind(new InetSocketAddress("127.0.0.1", grpcPort));
+            return true;
+        } catch (IOException busy) {
+            return false;
+        }
     }
 
     private static String token() {

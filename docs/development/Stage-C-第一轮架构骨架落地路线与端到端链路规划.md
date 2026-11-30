@@ -185,6 +185,21 @@ sequenceDiagram
 
 空消息不进入 Pipeline，结果是 `INPUT_INVALID`。拉取抛出的异常记为 `ADAPTER_FAILED`。两条路径都不提交 Offset。
 
+容器销毁时关闭一次底层 Consumer。重复关闭直接返回，关闭异常继续向外抛。
+
+```mermaid
+sequenceDiagram
+    participant Spring as Spring 容器 [外部]
+    participant Work as WorkerKafkaConsumption [修改]
+    participant Poll as NonCommittingKafkaPoller [修改]
+    participant Kafka as Kafka Consumer [外部]
+
+    Spring->>Work: destroyMethod close
+    Work->>Poll: close
+    Poll->>Kafka: close
+    Note over Work,Kafka: 第二次 close 不再释放
+```
+
 节点清单：
 
 | 节点 | 状态 | 模块 | 职责 |
@@ -193,7 +208,7 @@ sequenceDiagram
 | `ConsumptionHandling` | 新增 | platform-core | 区分成功、拒绝、失败、适配异常和无效输入 |
 | `PipelineRun` | 新增 | platform-core | 单次编排入口 |
 | `PipelineMessageHandler` | 新增 | app-worker | 配置来源加原始字节，调用编排 |
-| `WorkerKafkaConsumption` | 新增 | app-worker | 一次拉取和结果汇总 |
+| `WorkerKafkaConsumption` | 修改 | app-worker | 一次拉取、结果汇总，并在关闭时释放拉取器 |
 | `SinglePassPipeline` | 修改 | platform-pipeline | 实现 `PipelineRun`，阶段顺序不变 |
 | `DevOnlyRawMessageReceiver` | 复用 | platform-messaging | DEV_ONLY 读取和测试位点提交，未接入本链路 |
 

@@ -10,8 +10,10 @@ import com.mtx.rdp.quality.structure.RequiredStructureCheck;
 import com.mtx.rdp.transform.structure.Utf8StructureTransform;
 import com.mtx.rdp.writer.memory.InMemoryRecordWriter;
 
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -29,9 +31,11 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(WorkerKafkaConsumptionProperties.class)
 public class WorkerKafkaConsumptionConfiguration {
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "mtx.rdp.kafka.consumer", name = "enabled", havingValue = "true")
-    public WorkerKafkaConsumption workerKafkaConsumption(WorkerKafkaConsumptionProperties properties) {
+    public WorkerKafkaConsumption workerKafkaConsumption(
+            WorkerKafkaConsumptionProperties properties,
+            ObjectProvider<ByteConsumerOpener> openers) {
         properties.requireReady();
         Properties client = KafkaConsumerConfigurations.byteConsumer(
                 properties.getBootstrapServers(),
@@ -39,10 +43,34 @@ public class WorkerKafkaConsumptionConfiguration {
                 properties.getMaxPollRecords(),
                 (int) properties.getRequestTimeout().toMillis());
         client.put(ConsumerConfig.CLIENT_ID_CONFIG, properties.getClientId());
-        KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(client);
-        NonCommittingKafkaPoller poller = new NonCommittingKafkaPoller(consumer, properties.getTopic());
-        PipelineMessageHandler handler = new PipelineMessageHandler(memoryPipeline(), properties.getSourceName());
-        return new WorkerKafkaConsumption(poller, handler, properties);
+        ByteConsumerOpener opener = openers.getIfAvailable(
+                () -> WorkerKafkaConsumptionConfiguration::openKafkaConsumer);
+        Consumer<byte[], byte[]> consumer = opener.open(client);
+        try {
+            NonCommittingKafkaPoller poller = new NonCommittingKafkaPoller(consumer, properties.getTopic());
+            PipelineMessageHandler handler = new PipelineMessageHandler(memoryPipeline(), properties.getSourceName());
+            return new WorkerKafkaConsumption(poller, handler, properties);
+        } catch (RuntimeException failure) {
+            try {
+                consumer.close();
+            } catch (RuntimeException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * 测试可以提供自己的打开方式。没有提供时才创建真实 Kafka 客户端。
+     */
+    @FunctionalInterface
+    interface ByteConsumerOpener {
+
+        Consumer<byte[], byte[]> open(Properties clientProperties);
+    }
+
+    private static Consumer<byte[], byte[]> openKafkaConsumer(Properties clientProperties) {
+        return new KafkaConsumer<>(clientProperties);
     }
 
     private static SinglePassPipeline memoryPipeline() {
