@@ -1,11 +1,13 @@
 # DEV_ONLY Task / Worker 本机闭环设计与 DDL 草案
 
 - 状态：草案，待审查。不是 ADR，不是已批准的正式执行权模型。
-- 基线：`c669de3cffbf4019902646f8ced05cd31946e805`
+- 基线：`c0ddb6a7292fcebf584bf628fefd4f266e9f44c5`
 - 日期：2026-11-30
-- 本轮修订文档，并撤销基线提交里两处与本任务无关的 Javadoc。未改 Java 业务代码，未改 Maven 依赖，未连接数据库，未执行 DDL。
+- 本轮只修订文档中的 SQL 库名限定。未改 Java 业务代码，未改 Maven 依赖，未连接数据库，未执行 SQL 或 DDL。
 
 范围只限本机库 `mtx_rdp_dev_only`。表名使用 `dev_only_exec_` 前缀。不复用 `dev_only_task`、`dev_only_task_run`、`dev_only_raw_message` 和 `dev_only_raw_payload_probe`。不创建正式原文表，不把原文正文写入任务表，不决定 SC-1 正文列类型。不引入 `CURRENT`、`RETRY_WAITING`、租约、代次或自动重试。不增加 `spring-boot-starter-web`，不新增 Maven 模块。现有 Pipeline 四阶段规则保持不变。
+
+DEV_ONLY JDBC 连接在发送任何 Task 或 Attempt 语句之前，必须确认目标数据库是 `mtx_rdp_dev_only`。目标不匹配就立即停止，不发 SQL。所有运行语句和 DDL 都写出 `mtx_rdp_dev_only.dev_only_exec_task` 或 `mtx_rdp_dev_only.dev_only_exec_attempt`，不依赖连接当前的默认数据库。不允许执行 `USE` 切换默认库，也不允许用切换默认库绕过上述校验。不允许连接生产数据库。
 
 [调度边界](../architecture/scheduling.md) 写明：进入实现前，Worker 执行权仍要单独的 ADR。本文不充当那份 ADR。`SKIP LOCKED` 只描述本机 DEV_ONLY 领取语句，不表示正式执行权已经实现。
 
@@ -113,6 +115,24 @@ Task 与 Attempt 的终态和失败分类必须在同一个完成事务里一起
 
 并发插入撞上唯一键时，后到的一方读取已提交行再做上面的比较。只看到唯一键冲突，不能直接当成成功。
 
+幂等查询只按 `request_key` 定位。`task_type` 与 `raw_payload_ref` 仍由应用层比较，不放进 `WHERE`：
+
+```sql
+SELECT task_id, task_type, raw_payload_ref
+FROM mtx_rdp_dev_only.dev_only_exec_task
+WHERE request_key = ?;
+```
+
+没有已提交行时插入一条 `PENDING` 任务。其余列留空，以符合未领取形态：
+
+```sql
+INSERT INTO mtx_rdp_dev_only.dev_only_exec_task (
+    task_id, request_key, task_type, status, raw_payload_ref, created_at
+) VALUES (?, ?, ?, 'PENDING', ?, ?);
+```
+
+插入因唯一键冲突失败时，用上面同一条查询读取已提交行。`task_type` 与 `raw_payload_ref` 都相同则返回该任务。任一不同则返回冲突，不把旧任务当作本次成功。不使用 `ON DUPLICATE KEY UPDATE`。
+
 ## 5. 领取事务
 
 变更前没有 Task 领取链路。下面是草案，数据库表仍未创建。
@@ -151,7 +171,7 @@ sequenceDiagram
 
 ```sql
 SELECT task_id
-FROM dev_only_exec_task
+FROM mtx_rdp_dev_only.dev_only_exec_task
 WHERE status = 'PENDING'
 ORDER BY created_at, task_id
 LIMIT 1
@@ -161,12 +181,20 @@ FOR UPDATE SKIP LOCKED;
 然后在同一事务中：
 
 ```sql
-UPDATE dev_only_exec_task
+UPDATE mtx_rdp_dev_only.dev_only_exec_task
 SET status = 'RUNNING', worker_id = ?, started_at = ?
 WHERE task_id = ? AND status = 'PENDING';
 ```
 
-影响行数必须是 1。不是 1 就回滚，Attempt 也不留下。影响行数是 1 时才插入未完成的 Attempt。锁定、更新、插入要么一起提交，要么一起回滚。
+影响行数必须是 1。不是 1 就回滚，Attempt 也不留下。影响行数是 1 时才插入未完成的 Attempt。未完成列不写入，保持为空：
+
+```sql
+INSERT INTO mtx_rdp_dev_only.dev_only_exec_attempt (
+    attempt_id, task_id, worker_id, started_at
+) VALUES (?, ?, ?, ?);
+```
+
+锁定、更新、插入要么一起提交，要么一起回滚。
 
 `SKIP LOCKED` 只用来跳过别人已经锁住的候选行。真正的领取是否成功，看条件更新的影响行数和事务是否明确提交。它不是执行权 ADR。
 
@@ -174,13 +202,13 @@ WHERE task_id = ? AND status = 'PENDING';
 
 ```text
 开始领取事务
-按 created_at, task_id 锁定一条 PENDING
+从 mtx_rdp_dev_only.dev_only_exec_task 按 created_at, task_id 锁定一条 PENDING
 如果没有行
   提交空结果并返回未领到
 把该行更新为 RUNNING，写入本进程实例 ID 和开始时间
 如果影响行数不是 1
   回滚并返回未领到
-插入未完成 Attempt
+向 mtx_rdp_dev_only.dev_only_exec_attempt 插入未完成 Attempt
 如果插入失败
   回滚
 提交
@@ -194,7 +222,7 @@ Pipeline 不放在领取事务里面，避免执行期间一直占着行锁。
 Pipeline 返回之后另起一个事务。成功和失败都使用同一条条件：
 
 ```sql
-UPDATE dev_only_exec_task
+UPDATE mtx_rdp_dev_only.dev_only_exec_task
 SET status = ?, finished_at = ?, failure_category = ?, failure_detail = ?
 WHERE task_id = ? AND status = 'RUNNING' AND worker_id = ?;
 ```
@@ -202,7 +230,7 @@ WHERE task_id = ? AND status = 'RUNNING' AND worker_id = ?;
 影响行数不是 1，就回滚整个事务，不覆盖其他结果。同一事务里只更新尚未完成、且执行者相同的 Attempt：
 
 ```sql
-UPDATE dev_only_exec_attempt
+UPDATE mtx_rdp_dev_only.dev_only_exec_attempt
 SET finished_at = ?,
     outcome = ?,
     failure_category = ?,
@@ -408,6 +436,7 @@ Task 的 `status` 列是 `NOT NULL`，状态字面量比较不会因为 `NULL` �
 29. `task_id` 与 `raw_payload_ref` 使用固定向量 `00112233-4455-4677-8899-aabbccddeeff`，字节为 `00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee ff`。
 30. 固定 `Instant` 写入 `DATETIME(3)` 时按 UTC 解释，不随 JVM 默认时区增减小时。
 31. 删除仍有 Attempt 的任务被 `RESTRICT` 拒绝。没有删除任务的业务入口。外键引用的是 `mtx_rdp_dev_only.dev_only_exec_task(task_id)`。
+32. 创建查询、创建插入、领取查询、领取更新、Attempt 插入、两条完成更新都带库名 `mtx_rdp_dev_only`。连接目标不是该库时停止。不执行 `USE`，不连接生产库。
 
 默认测试不连接生产库。连接本机库的测试必须单独打开，并且只允许 `mtx_rdp_dev_only`。
 
@@ -439,4 +468,5 @@ Task 的 `status` 列是 `NOT NULL`，状态字面量比较不会因为 `NULL` �
 8. 同名表已存在且结构不一致时停止，不 `DROP`，不 `ALTER`。
 9. 时间列是 UTC 的 `DATETIME(3)`。`task_id`、`attempt_id` 和 `raw_payload_ref` 使用 `RawPayloadRef.toBytes()` 的大端 16 字节。
 10. 领取或完成的 `commit` 抛错仍是结果未知，不改写成终态，也不在该连接上继续执行。
-11. 本文仍然不是 Worker 执行权 ADR。
+11. 创建、领取、完成和 DDL 中的 Task / Attempt 对象都写成 `mtx_rdp_dev_only.dev_only_exec_task` 或 `mtx_rdp_dev_only.dev_only_exec_attempt`。连接目标不匹配时停止。禁止 `USE`，禁止生产库。
+12. 本文仍然不是 Worker 执行权 ADR。
