@@ -2,6 +2,7 @@ package com.mtx.rdp.core.payload;
 
 import java.nio.ByteBuffer;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * 一次原文保存的 UUIDv4 引用。
@@ -17,6 +18,9 @@ public final class RawPayloadRef {
 
     private static final int UUID_VERSION = 4;
 
+    private static final Pattern CANONICAL = Pattern.compile(
+            "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
     private final UUID value;
 
     private RawPayloadRef(UUID value) {
@@ -31,14 +35,15 @@ public final class RawPayloadRef {
     }
 
     public static RawPayloadRef parse(String text) {
-        if (text == null || text.isBlank()) {
+        if (text == null || text.isEmpty()) {
             throw new IllegalArgumentException("原文引用文本不能为空");
         }
-        UUID parsed;
-        try {
-            parsed = UUID.fromString(text);
-        } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("原文引用文本不是规范 UUID", exception);
+        if (!CANONICAL.matcher(text).matches()) {
+            throw new IllegalArgumentException("原文引用文本不是规范的小写 UUIDv4");
+        }
+        UUID parsed = UUID.fromString(text);
+        if (!text.equals(parsed.toString())) {
+            throw new IllegalArgumentException("原文引用文本不是规范的小写 UUIDv4");
         }
         return new RawPayloadRef(parsed);
     }

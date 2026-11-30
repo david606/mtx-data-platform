@@ -11,7 +11,8 @@ public sealed interface RawPayloadRoundTripResult
         RawPayloadRoundTripResult.SaveFailed,
         RawPayloadRoundTripResult.CommitUnknown,
         RawPayloadRoundTripResult.ReadFailed,
-        RawPayloadRoundTripResult.Mismatch {
+        RawPayloadRoundTripResult.Mismatch,
+        RawPayloadRoundTripResult.ConnectionDiscarded {
 
     static RawPayloadRoundTripResult matched(RawPayloadRef reference) {
         return new Matched(reference);
@@ -35,6 +36,10 @@ public sealed interface RawPayloadRoundTripResult
 
     static RawPayloadRoundTripResult mismatch(String detail) {
         return new Mismatch(detail);
+    }
+
+    static RawPayloadRoundTripResult connectionDiscarded(RawPayloadRef reference) {
+        return new ConnectionDiscarded(reference);
     }
 
     record Matched(RawPayloadRef reference) implements RawPayloadRoundTripResult {
@@ -78,6 +83,18 @@ public sealed interface RawPayloadRoundTripResult
 
         public Mismatch {
             requireDetail(detail);
+        }
+    }
+
+    /**
+     * 保存已经明确成功，但连接不可继续复用，因此没有读回。
+     */
+    record ConnectionDiscarded(RawPayloadRef reference) implements RawPayloadRoundTripResult {
+
+        public ConnectionDiscarded {
+            if (reference == null) {
+                throw new IllegalArgumentException("连接不可复用时仍须保留已提交引用");
+            }
         }
     }
 

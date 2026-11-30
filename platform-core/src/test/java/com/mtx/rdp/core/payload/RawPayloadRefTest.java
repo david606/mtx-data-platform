@@ -47,6 +47,20 @@ class RawPayloadRefTest {
     }
 
     @Test
+    void acceptsOnlyCanonicalLowerCaseVersionFour() {
+        assertEquals(VECTOR_TEXT, RawPayloadRef.parse(VECTOR_TEXT).text());
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse(VECTOR_TEXT.toUpperCase()));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse("112233-4455-4677-8899-aabbccddeeff"));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse("001122334455-4677-8899-aabbccddeeff"));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse(VECTOR_TEXT + "00"));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse(" " + VECTOR_TEXT));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse(VECTOR_TEXT + " "));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse("00112233-4455-5677-8899-aabbccddeeff"));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse(null));
+        assertThrows(IllegalArgumentException.class, () -> RawPayloadRef.parse(""));
+    }
+
+    @Test
     void doesNotAcceptNameBasedUuid() {
         UUID named = UUID.nameUUIDFromBytes("same-body".getBytes(StandardCharsets.UTF_8));
 

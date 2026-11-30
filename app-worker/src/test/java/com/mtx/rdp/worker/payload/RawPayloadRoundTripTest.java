@@ -69,6 +69,30 @@ class RawPayloadRoundTripTest {
     }
 
     @Test
+    void storeMutationDoesNotReplaceOriginalBaseline() {
+        byte[] input = new byte[] {1, 2, 3};
+        MemoryStore store = new MemoryStore().mutateSavedBytes();
+
+        RawPayloadRoundTripResult result = new RawPayloadRoundTrip().check(input, store);
+
+        assertInstanceOf(RawPayloadRoundTripResult.Matched.class, result);
+        assertArrayEquals(new byte[] {1, 2, 3}, input);
+        assertArrayEquals(new byte[] {9, 2, 3}, store.handedToSave);
+        assertEquals(1, store.reads);
+    }
+
+    @Test
+    void doesNotReadWhenConnectionMustBeDiscarded() {
+        MemoryStore store = new MemoryStore().saveResult(
+                RawPayloadSaveResult.accepted(RawPayloadRef.generate(), false));
+
+        RawPayloadRoundTripResult result = new RawPayloadRoundTrip().check(new byte[] {1}, store);
+
+        assertInstanceOf(RawPayloadRoundTripResult.ConnectionDiscarded.class, result);
+        assertEquals(0, store.reads);
+    }
+
+    @Test
     void reportsLengthContentReadAndSaveOutcomesWithoutRetry() {
         RawPayloadRoundTrip roundTrip = new RawPayloadRoundTrip();
         assertInstanceOf(RawPayloadRoundTripResult.Mismatch.class,
@@ -95,6 +119,13 @@ class RawPayloadRoundTripTest {
         private RawPayloadSaveResult forcedSave;
         private RawPayloadReadResult forcedRead;
         private byte[] replacement;
+        private byte[] handedToSave;
+        private boolean mutateSavedBytes;
+
+        private MemoryStore mutateSavedBytes() {
+            this.mutateSavedBytes = true;
+            return this;
+        }
 
         private MemoryStore saveResult(RawPayloadSaveResult result) {
             this.forcedSave = result;
@@ -114,12 +145,18 @@ class RawPayloadRoundTripTest {
         @Override
         public RawPayloadSaveResult save(byte[] payload) {
             saves++;
-            saved.add(payload.clone());
+            byte[] received = payload.clone();
+            if (mutateSavedBytes && payload.length > 0) {
+                payload[0] = 9;
+            }
+            handedToSave = payload.clone();
+            byte[] retained = mutateSavedBytes ? received : payload.clone();
+            saved.add(retained);
             if (forcedSave != null) {
                 return forcedSave;
             }
             RawPayloadRef reference = RawPayloadRef.generate();
-            rows.put(reference, payload.clone());
+            rows.put(reference, retained);
             return RawPayloadSaveResult.accepted(reference);
         }
 

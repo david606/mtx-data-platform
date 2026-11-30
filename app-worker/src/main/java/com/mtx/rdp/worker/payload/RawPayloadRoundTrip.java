@@ -14,7 +14,8 @@ import java.util.Arrays;
  * 1. 调用方显式调用。本类不在应用启动时连接数据库，也不提交 Kafka offset。
  * 2. null 在调用保存之前失败。长度为 0 的数组继续保存。
  * 3. 只有明确成功才按引用读取。提交结果未知不重试、不再次保存。
- * 4. 长度、逐字节和 SHA-256 任一不一致都不是成功。
+ * 4. 长度、逐字节和 SHA-256 都以进入方法时的独立副本为准。交给存储的是另一份副本。
+ * 5. 保存结果标明连接不可复用时，不再读取。
  * </pre>
  */
 public final class RawPayloadRoundTrip {
@@ -28,15 +29,20 @@ public final class RawPayloadRoundTrip {
         if (payload == null) {
             return RawPayloadRoundTripResult.rejectedBeforeSave("未提供原始字节");
         }
-        byte[] expected = payload.clone();
-        RawPayloadSaveResult saved = store.save(expected);
+        byte[] baseline = payload.clone();
+        RawPayloadSaveResult saved = store.save(baseline.clone());
         if (saved instanceof RawPayloadSaveResult.DefiniteFailure failure) {
             return RawPayloadRoundTripResult.saveFailed(failure.detail());
         }
         if (saved instanceof RawPayloadSaveResult.CommitUnknown unknown) {
             return RawPayloadRoundTripResult.commitUnknown(unknown.detail());
         }
-        RawPayloadRef reference = ((RawPayloadSaveResult.Accepted) saved).reference();
+        RawPayloadSaveResult.Accepted accepted = (RawPayloadSaveResult.Accepted) saved;
+        if (!accepted.connectionReusable()) {
+            return RawPayloadRoundTripResult.connectionDiscarded(accepted.reference());
+        }
+        RawPayloadRef reference = accepted.reference();
+        byte[] expected = baseline;
         RawPayloadReadResult read = store.read(reference);
         if (read instanceof RawPayloadReadResult.Failed failed) {
             return RawPayloadRoundTripResult.readFailed(failed.detail());

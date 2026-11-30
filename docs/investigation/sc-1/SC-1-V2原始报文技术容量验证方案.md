@@ -194,7 +194,7 @@ DEV_ONLY 表名与库名不得当作正式 SC-1 命名（收口草案第 0 节�
 
 这条路径上的主体始终是 `byte[]`。`Utf8StructureTransform` 与 `RequiredStructureCheck` 不是必经环节。非 UTF-8、含 `0x00`、随机字节和长度为 0 的数组都必须能进入保存，不得先被文本解析或 `字段=值` 结构检查挡掉。
 
-现有 `DevOnlyChainRunner`、`FictionalMessageSource`、`DevOnlyPayload` 和内存 Pipeline 不能代替上述正式能力。Java 契约、JDBC 适配和 Worker 串行核验已经按显式调用实现。要在数据库上执行本节测试，仍须单独的 DDL 授权和开发服务器写入授权。单元测试通过不等于容量验证通过。
+现有 `DevOnlyChainRunner`、`FictionalMessageSource`、`DevOnlyPayload` 和内存 Pipeline 不能代替上述正式能力。Java 契约、JDBC 适配和 Worker 串行核验已经按显式调用实现。`MysqlRawPayloadStore` 只在 `autoCommit=true` 的连接上开始自己的事务，不接管调用方已有事务。提交结果未知或回滚失败后，结果的 `connectionReusable` 为 false，调用方必须丢弃该连接；实现不会为了恢复连接再提交或回滚。这些都是不连接数据库的单元测试。数据库实测仍未执行。单元测试通过不是数据库容量验证。要在数据库上执行本节测试，仍须单独的 DDL 授权和开发服务器写入授权。
 
 变更前没有这条正式保存链路。变更后的调用关系如下。数据库表仍是规划中的，本图不表示已经建表或已经写入。
 

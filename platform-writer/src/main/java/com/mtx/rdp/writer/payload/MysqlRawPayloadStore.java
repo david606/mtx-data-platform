@@ -15,9 +15,12 @@ import java.util.regex.Pattern;
  * <pre>
  * 1. 表名由调用方传入。本类不提供正式库名或正式表名。
  * 2. 只写入 raw_payload_ref 与 payload_bytes。不建表，不改表，不删除。
- * 3. 插入失败且回滚成功是明确失败。提交抛错，或写失败后回滚也失败，都是提交结果未知。
- * 4. 不自动重试。不根据随后的查询推断上一次提交已经回滚。
- * 5. 连接由调用方持有。本类不打开连接，也不在启动时连接数据库。
+ * 3. 只接受 autoCommit 为 true 的连接，并只管理这一次保存自己的事务。
+ * 4. 不提交、不回滚、不改写调用方已经开始的事务。
+ * 5. 插入失败且回滚成功是明确失败。提交抛错，或写失败后回滚也失败，都是提交结果未知。
+ * 6. 提交或回滚结果未知后，不再访问该连接。连接不可复用，但本类不关闭调用方的连接。
+ * 7. 不自动重试。不根据随后的查询推断上一次提交已经回滚。
+ * 8. 本类不打开连接，也不在启动时连接数据库。
  * </pre>
  */
 public final class MysqlRawPayloadStore implements RawPayloadStore {
@@ -58,31 +61,33 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
         if (referenceBytes.length != REFERENCE_LENGTH) {
             return RawPayloadSaveResult.definiteFailure("引用长度不是 16 字节");
         }
-        boolean previousAutoCommit;
+        boolean autoCommit;
         try {
-            previousAutoCommit = connection.getAutoCommit();
+            autoCommit = connection.getAutoCommit();
         } catch (SQLException exception) {
-            return RawPayloadSaveResult.commitUnknown("无法确认当前事务状态");
+            return discard("无法读取连接事务状态，连接不可继续复用");
+        }
+        if (!autoCommit) {
+            return RawPayloadSaveResult.definiteFailure("连接已有未提交事务，本次保存不接管");
         }
         try {
             connection.setAutoCommit(false);
         } catch (SQLException exception) {
-            return RawPayloadSaveResult.definiteFailure("未能开始保存事务");
+            return discard("未能开始本次保存事务，连接不可继续复用");
+        }
+        WriteStep written = insert(reference, referenceBytes, body);
+        if (written instanceof WriteStep.Uncertain uncertain) {
+            return RawPayloadSaveResult.commitUnknown(uncertain.detail());
+        }
+        if (written instanceof WriteStep.RolledBack rolledBack) {
+            return finishDefiniteFailure(rolledBack.detail());
         }
         try {
-            RawPayloadSaveResult inserted = insert(reference, referenceBytes, body);
-            if (!(inserted instanceof RawPayloadSaveResult.Accepted)) {
-                return inserted;
-            }
-            try {
-                connection.commit();
-            } catch (SQLException exception) {
-                return RawPayloadSaveResult.commitUnknown("提交结果未知");
-            }
-            return inserted;
-        } finally {
-            restoreAutoCommit(previousAutoCommit);
+            connection.commit();
+        } catch (SQLException exception) {
+            return RawPayloadSaveResult.commitUnknown("提交结果未知，连接不可继续复用");
         }
+        return finishAccepted(reference);
     }
 
     @Override
@@ -115,7 +120,7 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
         }
     }
 
-    private RawPayloadSaveResult insert(RawPayloadRef reference, byte[] referenceBytes, byte[] body) {
+    private WriteStep insert(RawPayloadRef reference, byte[] referenceBytes, byte[] body) {
         String sql = "INSERT INTO " + tableName + " (" + REFERENCE_COLUMN + ", " + PAYLOAD_COLUMN + ") VALUES (?, ?)";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setBytes(1, referenceBytes);
@@ -123,26 +128,57 @@ public final class MysqlRawPayloadStore implements RawPayloadStore {
             if (statement.executeUpdate() != 1) {
                 return rollbackAfterWriteFailure("保存没有写入恰好一行");
             }
-            return RawPayloadSaveResult.accepted(reference);
+            return new WriteStep.Wrote(reference);
         } catch (SQLException exception) {
             return rollbackAfterWriteFailure("保存失败");
         }
     }
 
-    private RawPayloadSaveResult rollbackAfterWriteFailure(String detail) {
+    private WriteStep rollbackAfterWriteFailure(String detail) {
         try {
             connection.rollback();
-            return RawPayloadSaveResult.definiteFailure(detail);
+            return new WriteStep.RolledBack(detail);
         } catch (SQLException exception) {
-            return RawPayloadSaveResult.commitUnknown("回滚失败，提交结果未知");
+            return new WriteStep.Uncertain("回滚失败，提交结果未知，连接不可继续复用");
         }
     }
 
-    private void restoreAutoCommit(boolean previousAutoCommit) {
+    private RawPayloadSaveResult finishAccepted(RawPayloadRef reference) {
+        if (restoreAutoCommit()) {
+            return RawPayloadSaveResult.accepted(reference);
+        }
+        return RawPayloadSaveResult.accepted(reference, false);
+    }
+
+    private RawPayloadSaveResult finishDefiniteFailure(String detail) {
+        if (restoreAutoCommit()) {
+            return RawPayloadSaveResult.definiteFailure(detail);
+        }
+        return RawPayloadSaveResult.definiteFailure(detail, false);
+    }
+
+    private boolean restoreAutoCommit() {
         try {
-            connection.setAutoCommit(previousAutoCommit);
+            connection.setAutoCommit(true);
+            return true;
         } catch (SQLException exception) {
-            // 提交已经返回，或结果已经分类。恢复自动提交失败不改写该结果。
+            return false;
+        }
+    }
+
+    private static RawPayloadSaveResult discard(String detail) {
+        return RawPayloadSaveResult.definiteFailure(detail, false);
+    }
+
+    private sealed interface WriteStep permits WriteStep.Wrote, WriteStep.RolledBack, WriteStep.Uncertain {
+
+        record Wrote(RawPayloadRef reference) implements WriteStep {
+        }
+
+        record RolledBack(String detail) implements WriteStep {
+        }
+
+        record Uncertain(String detail) implements WriteStep {
         }
     }
 }

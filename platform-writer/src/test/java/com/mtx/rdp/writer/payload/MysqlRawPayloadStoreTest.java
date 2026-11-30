@@ -144,6 +144,126 @@ class MysqlRawPayloadStoreTest {
         assertEquals(1, script.inserts);
         assertEquals(1, script.commits);
         assertEquals(0, script.rollbacks);
+        assertEquals(false, result.connectionReusable());
+        assertEquals(List.of(false), script.setAutoCommitValues);
+    }
+
+    @Test
+    void rejectsCallerTransactionWithoutTouchingIt() {
+        Script script = new Script();
+        script.autoCommit = false;
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, result);
+        assertEquals(true, result.connectionReusable());
+        assertEquals(0, script.inserts);
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertEquals(List.of(), script.setAutoCommitValues);
+        assertEquals(false, script.autoCommit);
+        assertEquals(List.of("getAutoCommit"), script.calls);
+    }
+
+    @Test
+    void unreadableAutoCommitIsNotCommitUnknown() {
+        Script script = new Script();
+        script.getAutoCommitFailure = new SQLException("cannot read");
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, result);
+        assertEquals(false, result.connectionReusable());
+        assertEquals(0, script.inserts);
+        assertEquals(List.of("getAutoCommit"), script.calls);
+    }
+
+    @Test
+    void failedManualCommitSwitchDoesNotInsert() {
+        Script script = new Script();
+        script.disableAutoCommitFailure = new SQLException("cannot disable");
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, result);
+        assertEquals(false, result.connectionReusable());
+        assertEquals(0, script.inserts);
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertEquals(List.of("getAutoCommit", "setAutoCommit:false"), script.calls);
+    }
+
+    @Test
+    void successfulCommitRunsOnceAndRestoresAutoCommit() {
+        Script script = new Script();
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.Accepted.class, result);
+        assertEquals(true, result.connectionReusable());
+        assertEquals(1, script.commits);
+        assertEquals(List.of(false, true), script.setAutoCommitValues);
+        assertEquals(true, script.autoCommit);
+    }
+
+    @Test
+    void commitFailureStopsAllFurtherCalls() {
+        Script script = new Script();
+        script.commitFailure = new SQLException("commit failed");
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.CommitUnknown.class, result);
+        assertEquals(1, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertEquals(List.of(false), script.setAutoCommitValues);
+        assertEquals("commit", script.calls.get(script.calls.size() - 1));
+    }
+
+    @Test
+    void rollbackSuccessRestoresConnection() {
+        Script script = new Script();
+        script.insertFailure = new SQLException("insert failed");
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, result);
+        assertEquals(true, result.connectionReusable());
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+        assertEquals(List.of(false, true), script.setAutoCommitValues);
+        assertEquals(true, script.autoCommit);
+    }
+
+    @Test
+    void rollbackFailureStopsAllFurtherCalls() {
+        Script script = new Script();
+        script.insertFailure = new SQLException("insert failed");
+        script.rollbackFailure = new SQLException("rollback failed");
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.CommitUnknown.class, result);
+        assertEquals(false, result.connectionReusable());
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+        assertEquals(List.of(false), script.setAutoCommitValues);
+        assertEquals("rollback", script.calls.get(script.calls.size() - 1));
+    }
+
+    @Test
+    void restoreFailureKeepsCommitResultAndDiscardsConnection() {
+        Script script = new Script();
+        script.restoreFailure = new SQLException("restore failed");
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.Accepted.class, result);
+        assertEquals(false, result.connectionReusable());
+        assertEquals(1, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertEquals(List.of(false, true), script.setAutoCommitValues);
+        assertEquals("setAutoCommit:true", script.calls.get(script.calls.size() - 1));
     }
 
     @Test
@@ -174,10 +294,33 @@ class MysqlRawPayloadStoreTest {
                 throw new SQLException("null 路径不应访问连接");
             }
             return switch (method.getName()) {
-                case "getAutoCommit" -> true;
-                case "setAutoCommit" -> null;
-                case "prepareStatement" -> statement(script, (String) args[0]);
+                case "getAutoCommit" -> {
+                    script.calls.add("getAutoCommit");
+                    script.getAutoCommitCalls++;
+                    if (script.getAutoCommitFailure != null) {
+                        throw script.getAutoCommitFailure;
+                    }
+                    yield script.autoCommit;
+                }
+                case "setAutoCommit" -> {
+                    boolean enabled = (Boolean) args[0];
+                    script.calls.add("setAutoCommit:" + enabled);
+                    script.setAutoCommitValues.add(enabled);
+                    if (!enabled && script.disableAutoCommitFailure != null) {
+                        throw script.disableAutoCommitFailure;
+                    }
+                    if (enabled && script.restoreFailure != null) {
+                        throw script.restoreFailure;
+                    }
+                    script.autoCommit = enabled;
+                    yield null;
+                }
+                case "prepareStatement" -> {
+                    script.calls.add("prepareStatement");
+                    yield statement(script, (String) args[0]);
+                }
                 case "commit" -> {
+                    script.calls.add("commit");
                     script.commits++;
                     if (script.commitFailure != null) {
                         throw script.commitFailure;
@@ -185,6 +328,7 @@ class MysqlRawPayloadStoreTest {
                     yield null;
                 }
                 case "rollback" -> {
+                    script.calls.add("rollback");
                     script.rollbacks++;
                     if (script.rollbackFailure != null) {
                         throw script.rollbackFailure;
@@ -272,9 +416,16 @@ class MysqlRawPayloadStoreTest {
 
     private static final class Script {
         private final List<String> sql = new ArrayList<>();
+        private final List<String> calls = new ArrayList<>();
+        private final List<Boolean> setAutoCommitValues = new ArrayList<>();
+        private boolean autoCommit = true;
+        private int getAutoCommitCalls;
         private int inserts;
         private int commits;
         private int rollbacks;
+        private SQLException getAutoCommitFailure;
+        private SQLException disableAutoCommitFailure;
+        private SQLException restoreFailure;
         private byte[] boundReference;
         private byte[] boundPayload;
         private byte[] stored;
