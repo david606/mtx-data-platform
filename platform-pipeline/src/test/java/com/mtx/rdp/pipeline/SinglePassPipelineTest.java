@@ -101,6 +101,48 @@ class SinglePassPipelineTest {
     }
 
     @Test
+    void connectorExceptionStopsLaterStages() {
+        Stages stages = new Stages();
+        stages.connectorMode = Mode.THROW;
+        PipelineExecutionResult result = stages.pipeline().execute(input("order=1"));
+        assertEquals(PipelineOutcome.CONNECTOR_FAILED, result.outcome());
+        assertEquals("接入异常", result.detail());
+        assertEquals(List.of("connector"), stages.order(result.executionId()));
+    }
+
+    @Test
+    void transformExceptionStopsQualityAndWriter() {
+        Stages stages = new Stages();
+        stages.transformMode = Mode.THROW;
+        PipelineExecutionResult result = stages.pipeline().execute(input("order=1"));
+        assertEquals(PipelineOutcome.TRANSFORM_FAILED, result.outcome());
+        assertEquals("转换异常", result.detail());
+        assertEquals(List.of("connector", "transform"), stages.order(result.executionId()));
+    }
+
+    @Test
+    void writerExceptionReturnsWriterFailed() {
+        Stages stages = new Stages();
+        stages.writerMode = Mode.THROW;
+        PipelineExecutionResult result = stages.pipeline().execute(input("order=1"));
+        assertEquals(PipelineOutcome.WRITER_FAILED, result.outcome());
+        assertEquals("写入异常", result.detail());
+        assertEquals(List.of("connector", "transform", "quality", "writer"), stages.order(result.executionId()));
+    }
+
+    @Test
+    void nullStageResultsStopThePipeline() {
+        assertNullStops(Mode.NULL, Mode.PASS, Mode.PASS, Mode.PASS, PipelineOutcome.CONNECTOR_FAILED, "接入结果为空",
+                List.of("connector"));
+        assertNullStops(Mode.PASS, Mode.NULL, Mode.PASS, Mode.PASS, PipelineOutcome.TRANSFORM_FAILED, "转换结果为空",
+                List.of("connector", "transform"));
+        assertNullStops(Mode.PASS, Mode.PASS, Mode.NULL, Mode.PASS, PipelineOutcome.QUALITY_FAILED, "质量结果为空",
+                List.of("connector", "transform", "quality"));
+        assertNullStops(Mode.PASS, Mode.PASS, Mode.PASS, Mode.NULL, PipelineOutcome.WRITER_FAILED, "写入结果为空",
+                List.of("connector", "transform", "quality", "writer"));
+    }
+
+    @Test
     void emptyInputIsRejectedBeforeStages() {
         Stages stages = new Stages();
         assertRejected(stages.pipeline().execute(null));
@@ -161,6 +203,25 @@ class SinglePassPipelineTest {
         assertNull(result.executionId());
     }
 
+    private static void assertNullStops(
+            Mode connector,
+            Mode transform,
+            Mode quality,
+            Mode writer,
+            PipelineOutcome outcome,
+            String detail,
+            List<String> order) {
+        Stages stages = new Stages();
+        stages.connectorMode = connector;
+        stages.transformMode = transform;
+        stages.qualityMode = quality;
+        stages.writerMode = writer;
+        PipelineExecutionResult result = stages.pipeline().execute(input("order=1"));
+        assertEquals(outcome, result.outcome());
+        assertEquals(detail, result.detail());
+        assertEquals(order, stages.order(result.executionId()));
+    }
+
     private static PipelineInput input(String text) {
         return new PipelineInput(bytes(text), "store-a");
     }
@@ -173,7 +234,8 @@ class SinglePassPipelineTest {
         PASS,
         FAIL,
         REJECT,
-        THROW
+        THROW,
+        NULL
     }
 
     private static final class Stages implements ConnectorStage, TransformStage, QualityStage, WriterStage {
@@ -226,6 +288,12 @@ class SinglePassPipelineTest {
                 entered.countDown();
                 await(release);
             }
+            if (connectorMode == Mode.THROW) {
+                throw new IllegalStateException("接入异常");
+            }
+            if (connectorMode == Mode.NULL) {
+                return null;
+            }
             if (connectorMode == Mode.FAIL) {
                 return ConnectorResult.failed("接入失败");
             }
@@ -236,6 +304,12 @@ class SinglePassPipelineTest {
         public TransformResult transform(PipelineExecutionContext context, IngestedPayload ingested) {
             mark(context.executionId(), "transform");
             transformBytes.put(context.executionId(), ingested.rawPayload());
+            if (transformMode == Mode.THROW) {
+                throw new IllegalStateException("转换异常");
+            }
+            if (transformMode == Mode.NULL) {
+                return null;
+            }
             if (transformMode == Mode.FAIL) {
                 return TransformResult.failed("解析失败");
             }
@@ -251,6 +325,9 @@ class SinglePassPipelineTest {
             if (qualityMode == Mode.THROW) {
                 throw new IllegalStateException("质量检查异常");
             }
+            if (qualityMode == Mode.NULL) {
+                return null;
+            }
             if (qualityMode == Mode.REJECT) {
                 return QualityResult.rejected("结构缺少字段");
             }
@@ -263,6 +340,9 @@ class SinglePassPipelineTest {
             writerBytes.put(context.executionId(), accepted.rawPayload());
             writerText.put(context.executionId(), accepted.structuredText());
             writerSource.put(context.executionId(), accepted.sourceName());
+            if (writerMode == Mode.NULL) {
+                return null;
+            }
             if (writerMode == Mode.FAIL) {
                 return WriteResult.failed("写入失败");
             }
