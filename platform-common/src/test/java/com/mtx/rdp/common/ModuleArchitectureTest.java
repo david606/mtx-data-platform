@@ -140,6 +140,8 @@ class ModuleArchitectureTest {
         return new LinkedHashSet<>(Set.of(
                 new DeclaredDependency("org.springframework.boot", "spring-boot-starter", "compile"),
                 new DeclaredDependency(
+                        "org.springframework.boot", "spring-boot-configuration-processor", "compile"),
+                new DeclaredDependency(
                         "com.alibaba.cloud", "spring-cloud-starter-alibaba-nacos-config", "compile"),
                 new DeclaredDependency("org.springframework.boot", "spring-boot-starter-actuator", "compile"),
                 new DeclaredDependency("org.springframework.boot", "spring-boot-starter-test", "test")));

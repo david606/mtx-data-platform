@@ -1,0 +1,240 @@
+{
+  "groups": [
+    {
+      "name": "mtx.rdp",
+      "type": "com.mtx.rdp.worker.WorkerRuntimeProperties",
+      "sourceType": "com.mtx.rdp.worker.WorkerRuntimeProperties"
+    },
+    {
+      "name": "mtx.rdp.dev",
+      "type": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties",
+      "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties"
+    },
+    {
+      "name": "mtx.rdp.dev.doris",
+      "type": "com.mtx.rdp.common.DevInfrastructure$Doris",
+      "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties",
+      "sourceMethod": "getDoris()"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka",
+      "type": "com.mtx.rdp.common.DevInfrastructure$Kafka",
+      "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties",
+      "sourceMethod": "getKafka()"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.consumer",
+      "type": "com.mtx.rdp.common.DevInfrastructure$Consumer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Kafka",
+      "sourceMethod": "getConsumer()"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.producer",
+      "type": "com.mtx.rdp.common.DevInfrastructure$Producer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Kafka",
+      "sourceMethod": "getProducer()"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql",
+      "type": "com.mtx.rdp.common.DevInfrastructure$Mysql",
+      "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties",
+      "sourceMethod": "getMysql()"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.pool",
+      "type": "com.mtx.rdp.common.DevInfrastructure$Pool",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql",
+      "sourceMethod": "getPool()"
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer",
+      "type": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties"
+    }
+  ],
+  "properties": [
+    {
+      "name": "mtx.rdp.dev.doris.be-allowlist",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.database",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.fe-http-host",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.fe-http-port",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.fe-sql-host",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.fe-sql-port",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.password",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.stream-load-timeout",
+      "type": "java.time.Duration",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.doris.username",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Doris"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.bootstrap-servers",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Kafka"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.consumer-group",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Kafka"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.consumer.enable-auto-commit",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Consumer"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.producer.acks",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Producer"
+    },
+    {
+      "name": "mtx.rdp.dev.kafka.security-protocol",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Kafka"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.connect-timeout",
+      "type": "java.time.Duration",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.database",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.host",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.password",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.pool.maximum-size",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Pool"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.pool.minimum-idle",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Pool"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.port",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql"
+    },
+    {
+      "name": "mtx.rdp.dev.mysql.username",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.common.DevInfrastructure$Mysql"
+    },
+    {
+      "name": "mtx.rdp.dev.placement",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties"
+    },
+    {
+      "name": "mtx.rdp.dev.scope",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties"
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.bootstrap-servers",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.client-id",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": "mtx-rdp-worker"
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.enabled",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.group-id",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.max-poll-records",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": 100
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.poll-timeout",
+      "type": "java.time.Duration",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": "1s"
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.request-timeout",
+      "type": "java.time.Duration",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": "30s"
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.source-name",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.kafka.consumer.topic",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.role",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.WorkerRuntimeProperties"
+    }
+  ],
+  "hints": [],
+  "ignored": {
+    "properties": []
+  }
+}
