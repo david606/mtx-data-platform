@@ -39,9 +39,12 @@ class WorkerEnvironmentProfileTest {
     }
 
     private static PlatformConfigurationException rootConfigurationFailure(String... args) {
+        String[] guarded = new String[args.length + 1];
+        guarded[0] = "--mtx.rdp.exec.enabled=false";
+        System.arraycopy(args, 0, guarded, 1, args.length);
         RuntimeException failure = assertThrows(RuntimeException.class, () -> {
             try (ConfigurableApplicationContext context = new SpringApplicationBuilder(WorkerApplication.class)
-                    .run(args)) {
+                    .run(guarded)) {
                 context.stop();
             }
         });
@@ -57,6 +60,7 @@ class WorkerEnvironmentProfileTest {
     @SpringBootTest
     @ActiveProfiles("local")
     @TestPropertySource(properties = {
+            "mtx.rdp.exec.enabled=false",
             "mtx.rdp.dev.mysql.username=dev_only_user",
             "mtx.rdp.dev.mysql.password=invalid-example",
             "mtx.rdp.dev.doris.username=dev_only_user",

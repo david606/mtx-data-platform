@@ -4,8 +4,14 @@ import com.mtx.rdp.core.pipeline.PipelineOutcome;
 
 /**
  * 一次显式执行的结果。未知提交不是成功或失败终态。
+ * {@code anotherClaimPermitted} 只表示可以领取另一条任务。它不表示可以重试刚才那条。
  */
-public record DevOnlyExecRunResult(Kind kind, String detail, PipelineOutcome pipelineOutcome, boolean pipelineInvoked) {
+public record DevOnlyExecRunResult(
+        Kind kind,
+        String detail,
+        PipelineOutcome pipelineOutcome,
+        boolean pipelineInvoked,
+        boolean anotherClaimPermitted) {
 
     public enum Kind {
         LAUNCH_REJECTED,

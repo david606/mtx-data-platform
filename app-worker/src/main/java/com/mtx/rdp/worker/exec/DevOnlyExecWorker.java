@@ -99,30 +99,30 @@ public final class DevOnlyExecWorker {
             throw new IllegalArgumentException("缺少已通过的启动许可");
         }
         if (permit.connection() != tasks.executionConnection()) {
-            return result(DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, "校验连接与执行连接不一致", null, false);
+            return result(DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, "校验连接与执行连接不一致", null, false, false);
         }
         if (stopped) {
-            return result(DevOnlyExecRunResult.Kind.STOPPED, "执行者已停机", null, false);
+            return result(DevOnlyExecRunResult.Kind.STOPPED, "执行者已停机", null, false, false);
         }
         ExecClaimResult claimed = requestKey == null
                 ? tasks.claim(workerId.text(), clock.instant())
                 : tasks.claim(workerId.text(), clock.instant(), requestKey);
         if (claimed instanceof ExecClaimResult.CommitUnknown unknown) {
             release(false);
-            return result(DevOnlyExecRunResult.Kind.CLAIM_COMMIT_UNKNOWN, unknown.detail(), null, false);
+            return result(DevOnlyExecRunResult.Kind.CLAIM_COMMIT_UNKNOWN, unknown.detail(), null, false, false);
         }
         if (claimed instanceof ExecClaimResult.DefiniteFailure failure) {
             release(failure.connectionReusable());
-            return result(DevOnlyExecRunResult.Kind.CLAIM_FAILED, failure.detail(), null, false);
+            return result(DevOnlyExecRunResult.Kind.CLAIM_FAILED, failure.detail(), null, false, false);
         }
         if (claimed instanceof ExecClaimResult.None none) {
             release(none.connectionReusable());
-            return result(DevOnlyExecRunResult.Kind.IDLE, "没有领到任务", null, false);
+            return result(DevOnlyExecRunResult.Kind.IDLE, "没有领到任务", null, false, none.connectionReusable());
         }
         ExecClaimResult.Claimed accepted = (ExecClaimResult.Claimed) claimed;
         if (!accepted.connectionReusable()) {
             release(false);
-            return result(DevOnlyExecRunResult.Kind.CLAIM_FAILED, "领取已提交但连接不可继续复用", null, false);
+            return result(DevOnlyExecRunResult.Kind.CLAIM_FAILED, "领取已提交但连接不可继续复用", null, false, false);
         }
         return execute(accepted);
     }
@@ -186,15 +186,15 @@ public final class DevOnlyExecWorker {
             ExecCompleteResult completed, PipelineOutcome outcome, boolean invoked, DevOnlyExecRunResult.Kind kind) {
         if (completed instanceof ExecCompleteResult.CommitUnknown unknown) {
             release(false);
-            return result(DevOnlyExecRunResult.Kind.COMPLETE_COMMIT_UNKNOWN, unknown.detail(), outcome, invoked);
+            return result(DevOnlyExecRunResult.Kind.COMPLETE_COMMIT_UNKNOWN, unknown.detail(), outcome, invoked, false);
         }
         if (completed instanceof ExecCompleteResult.DefiniteFailure failure) {
             release(failure.connectionReusable());
-            return result(kind, failure.detail(), outcome, invoked);
+            return result(kind, failure.detail(), outcome, invoked, false);
         }
         ExecCompleteResult.Completed done = (ExecCompleteResult.Completed) completed;
         release(done.connectionReusable());
-        return result(kind, "完成事务已提交", outcome, invoked);
+        return result(kind, "完成事务已提交", outcome, invoked, done.connectionReusable());
     }
 
     private ExecCompletion completion(
@@ -224,8 +224,12 @@ public final class DevOnlyExecWorker {
     }
 
     private static DevOnlyExecRunResult result(
-            DevOnlyExecRunResult.Kind kind, String detail, PipelineOutcome outcome, boolean invoked) {
-        return new DevOnlyExecRunResult(kind, detail, outcome, invoked);
+            DevOnlyExecRunResult.Kind kind,
+            String detail,
+            PipelineOutcome outcome,
+            boolean invoked,
+            boolean anotherClaimPermitted) {
+        return new DevOnlyExecRunResult(kind, detail, outcome, invoked, anotherClaimPermitted);
     }
 
     private static String limit(String detail) {

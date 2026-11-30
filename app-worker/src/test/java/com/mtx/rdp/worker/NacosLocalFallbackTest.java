@@ -219,6 +219,7 @@ class NacosLocalFallbackTest {
 
     private static String[] devArgs() {
         return new String[] {
+                "--mtx.rdp.exec.enabled=false",
                 "--mtx.rdp.dev.mysql.username=dev_only_user",
                 "--mtx.rdp.dev.mysql.password=invalid-example",
                 "--mtx.rdp.dev.doris.username=dev_only_user",

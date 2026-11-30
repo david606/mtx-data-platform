@@ -89,7 +89,8 @@ public final class DevOnlyExecEntry {
     }
 
     private static DevOnlyExecRunResult rejected(String reason) {
-        return new DevOnlyExecRunResult(DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, reason, null, false);
+        return new DevOnlyExecRunResult(
+                DevOnlyExecRunResult.Kind.LAUNCH_REJECTED, reason, null, false, false);
     }
 
     /**

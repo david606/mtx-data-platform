@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -84,6 +85,7 @@ class DevOnlyExecWorkerTest {
         DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.PIPELINE_FAILED, result.kind());
+        assertTrue(result.anotherClaimPermitted());
         assertEquals(PipelineOutcome.WRITER_FAILED, result.pipelineOutcome());
         assertEquals(1, calls.get());
         ExecCompletion completion = completion(harness.tasks);
@@ -101,6 +103,7 @@ class DevOnlyExecWorkerTest {
         DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.PIPELINE_SUCCEEDED, result.kind());
+        assertTrue(result.anotherClaimPermitted());
         ExecCompletion completion = completion(harness.tasks);
         assertEquals(ExecTaskStatus.SUCCEEDED, completion.status());
         assertEquals(PipelineOutcome.SUCCEEDED.name(), completion.pipelineOutcome());
@@ -118,6 +121,7 @@ class DevOnlyExecWorkerTest {
         DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.CLAIM_COMMIT_UNKNOWN, result.kind());
+        assertFalse(result.anotherClaimPermitted());
         assertFalse(result.pipelineInvoked());
         assertEquals(0, calls.get());
         verify(harness.payloads, never()).read(any());
@@ -141,6 +145,7 @@ class DevOnlyExecWorkerTest {
         DevOnlyExecRunResult result = run(harness);
 
         assertEquals(DevOnlyExecRunResult.Kind.STOPPED, result.kind());
+        assertFalse(result.anotherClaimPermitted());
         verify(harness.tasks, never()).claim(anyString(), any());
     }
 

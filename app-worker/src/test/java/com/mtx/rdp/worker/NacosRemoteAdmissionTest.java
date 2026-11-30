@@ -283,6 +283,7 @@ class NacosRemoteAdmissionTest {
 
     private static String[] startArgs(String username, String password, String namespace, String profile) {
         return new String[] {
+                "--mtx.rdp.exec.enabled=false",
                 "--spring.profiles.active=" + profile,
                 "--spring.cloud.nacos.config.server-addr=" + nacos.serverAddr(),
                 "--spring.cloud.nacos.config.namespace=" + namespace,

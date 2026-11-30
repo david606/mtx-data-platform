@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mtx.rdp.common.PlatformConfigurationException;
+import com.mtx.rdp.worker.exec.WorkerTaskExecution;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.actuate.health.HealthEndpoint;
 import org.springframework.boot.actuate.health.Status;
@@ -24,6 +26,7 @@ import org.springframework.test.context.TestPropertySource;
 @ActiveProfiles("company")
 @ExtendWith(ExplicitLocalFallbackExtension.class)
 @TestPropertySource(properties = {
+        "mtx.rdp.exec.enabled=false",
         "mtx.rdp.dev.mysql.username=dev_only_user",
         "mtx.rdp.dev.mysql.password=invalid-example",
         "mtx.rdp.dev.doris.username=dev_only_user",
@@ -40,6 +43,9 @@ class WorkerApplicationTest {
     @Autowired
     private WorkerDevInfrastructureProperties devInfrastructure;
 
+    @Autowired
+    private ObjectProvider<WorkerTaskExecution> taskExecutions;
+
     @Test
     void startsWorkerApplication() {
         assertEquals(WorkerApplication.APPLICATION_NAME, environment.getProperty("spring.application.name"));
@@ -52,13 +58,14 @@ class WorkerApplicationTest {
         assertFalse(devInfrastructure.getDoris().getBeAllowlist().isBlank());
         assertFalse(devInfrastructure.publicDescription().contains("invalid-example"));
         assertFalse(devInfrastructure.publicDescription().contains("dev_only_user"));
+        assertTrue(taskExecutions.stream().findAny().isEmpty());
     }
 
     @Test
     void rejectsAdminRoleOnWorkerProcess() {
         RuntimeException failure = assertThrows(RuntimeException.class, () -> {
             try (ConfigurableApplicationContext context = new SpringApplicationBuilder(WorkerApplication.class)
-                    .run("--mtx.rdp.role=admin")) {
+                    .run("--mtx.rdp.exec.enabled=false", "--mtx.rdp.role=admin")) {
                 context.stop();
             }
         });

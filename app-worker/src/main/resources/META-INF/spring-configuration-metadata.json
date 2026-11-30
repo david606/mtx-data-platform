@@ -50,6 +50,11 @@
       "name": "mtx.rdp.kafka.consumer",
       "type": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
       "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties"
+    },
+    {
+      "name": "mtx.rdp.exec",
+      "type": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties"
     }
   ],
   "properties": [
@@ -184,6 +189,64 @@
       "type": "java.lang.String",
       "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
       "defaultValue": "mtx-rdp-worker"
+    },
+    {
+      "name": "mtx.rdp.exec.database",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "mtx_rdp_dev_only"
+    },
+    {
+      "name": "mtx.rdp.exec.enabled",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "mtx.rdp.exec.host",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.exec.idle-interval",
+      "type": "java.time.Duration",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties"
+    },
+    {
+      "name": "mtx.rdp.exec.password",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties"
+    },
+    {
+      "name": "mtx.rdp.exec.payload-table",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "dev_only_raw_payload_probe"
+    },
+    {
+      "name": "mtx.rdp.exec.placement",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "LOCAL"
+    },
+    {
+      "name": "mtx.rdp.exec.port",
+      "type": "java.lang.Integer",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": 3306
+    },
+    {
+      "name": "mtx.rdp.exec.scope",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "DEV_ONLY"
+    },
+    {
+      "name": "mtx.rdp.exec.user",
+      "type": "java.lang.String",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": ""
     },
     {
       "name": "mtx.rdp.kafka.consumer.enabled",

@@ -28,6 +28,8 @@ logging:
 mtx:
   rdp:
     role: worker
+    exec:
+      enabled: false
     kafka:
       consumer:
         enabled: false
