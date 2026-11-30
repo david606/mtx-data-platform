@@ -30,6 +30,25 @@ final class DevOnlyExecSql {
             LIMIT 1
             FOR UPDATE SKIP LOCKED""";
 
+    static final String LOCK_PENDING_BY_REQUEST_KEY = """
+            SELECT task_id
+            FROM mtx_rdp_dev_only.dev_only_exec_task
+            WHERE status = 'PENDING'
+              AND request_key = ?
+            ORDER BY created_at, task_id
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED""";
+
+    static final String SELECT_TASK_STATE = """
+            SELECT task_id, status, worker_id, failure_category, failure_detail
+            FROM mtx_rdp_dev_only.dev_only_exec_task
+            WHERE request_key = ?""";
+
+    static final String SELECT_ATTEMPT_STATE = """
+            SELECT outcome, failure_category, pipeline_outcome, payload_length, payload_sha256
+            FROM mtx_rdp_dev_only.dev_only_exec_attempt
+            WHERE task_id = ?""";
+
     static final String SELECT_PAYLOAD_REF = """
             SELECT raw_payload_ref
             FROM mtx_rdp_dev_only.dev_only_exec_task

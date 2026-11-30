@@ -20,6 +20,7 @@ import java.time.Instant;
  * 一次 DEV_ONLY 领取和执行。
  * <pre>
  * 1. runOnce 只接受 DevOnlyExecEntry 发出、并绑定本执行连接的许可。没有许可或连接不一致不能领取。
+ *    带请求键的 runAccepted 只锁定该键，不扫描其他 PENDING 任务。
  * 2. 领取提交结果未知时不读原文，不调用 Pipeline，也不写成失败。
  * 3. 读取失败、摘要缺失、摘要异常和摘要不一致都不调用 Pipeline。Pipeline 结果只记录实际返回值。
  * 4. 完成提交结果未知时不再次完成，也不重放 Pipeline。
@@ -83,6 +84,17 @@ public final class DevOnlyExecWorker {
     }
 
     DevOnlyExecRunResult runOnce(DevOnlyExecEntry.Permit permit) {
+        return claimAndExecute(permit, null);
+    }
+
+    DevOnlyExecRunResult runAccepted(DevOnlyExecEntry.Permit permit, String requestKey) {
+        if (requestKey == null || requestKey.isEmpty()) {
+            throw new IllegalArgumentException("验收请求键不能为空");
+        }
+        return claimAndExecute(permit, requestKey);
+    }
+
+    private DevOnlyExecRunResult claimAndExecute(DevOnlyExecEntry.Permit permit, String requestKey) {
         if (permit == null) {
             throw new IllegalArgumentException("缺少已通过的启动许可");
         }
@@ -92,7 +104,9 @@ public final class DevOnlyExecWorker {
         if (stopped) {
             return result(DevOnlyExecRunResult.Kind.STOPPED, "执行者已停机", null, false);
         }
-        ExecClaimResult claimed = tasks.claim(workerId.text(), clock.instant());
+        ExecClaimResult claimed = requestKey == null
+                ? tasks.claim(workerId.text(), clock.instant())
+                : tasks.claim(workerId.text(), clock.instant(), requestKey);
         if (claimed instanceof ExecClaimResult.CommitUnknown unknown) {
             release(false);
             return result(DevOnlyExecRunResult.Kind.CLAIM_COMMIT_UNKNOWN, unknown.detail(), null, false);

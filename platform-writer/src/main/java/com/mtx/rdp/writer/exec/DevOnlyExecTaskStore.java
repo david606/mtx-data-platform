@@ -93,6 +93,60 @@ public final class DevOnlyExecTaskStore {
     }
 
     public ExecClaimResult claim(String workerId, Instant startedAt) {
+        return claimSelected(workerId, startedAt, null);
+    }
+
+    /**
+     * 只锁定这个请求键的 PENDING 行。没有匹配行时不领取其他任务。
+     */
+    public ExecClaimResult claim(String workerId, Instant startedAt, String requestKey) {
+        if (requestKey == null || requestKey.isEmpty()) {
+            throw new IllegalArgumentException("请求键不能为空");
+        }
+        return claimSelected(workerId, startedAt, requestKey);
+    }
+
+    /**
+     * 只读当前请求键的任务和尝试。不开启事务，也不更新行。
+     */
+    public DevOnlyExecRead readSnapshot(String requestKey) {
+        if (requestKey == null || requestKey.isEmpty()) {
+            throw new IllegalArgumentException("请求键不能为空");
+        }
+        if (closed) {
+            return new DevOnlyExecRead.Unavailable("连接已关闭", false);
+        }
+        Boolean autoCommit = readAutoCommit();
+        if (autoCommit == null) {
+            return new DevOnlyExecRead.Unavailable("无法读取连接事务状态，连接不可继续复用", false);
+        }
+        if (!autoCommit) {
+            return new DevOnlyExecRead.Unavailable("连接已有未提交事务，本次查询不接管", true);
+        }
+        try {
+            TaskState state = selectTaskState(requestKey);
+            if (state == null) {
+                return new DevOnlyExecRead.Missing(true);
+            }
+            AttemptState attempt = selectAttempt(state.taskId());
+            return new DevOnlyExecRead.Ready(new DevOnlyExecSnapshot(
+                    state.taskId(),
+                    state.status(),
+                    state.workerId(),
+                    state.failureCategory(),
+                    state.failureDetail(),
+                    attempt == null ? null : attempt.outcome(),
+                    attempt == null ? null : attempt.failureCategory(),
+                    attempt == null ? null : attempt.pipelineOutcome(),
+                    attempt == null ? null : attempt.payloadLength(),
+                    attempt == null ? null : attempt.payloadSha256(),
+                    attempt != null), true);
+        } catch (SQLException | IllegalArgumentException exception) {
+            return new DevOnlyExecRead.Unavailable("读取任务状态失败", true);
+        }
+    }
+
+    private ExecClaimResult claimSelected(String workerId, Instant startedAt, String requestKey) {
         if (workerId == null || workerId.isEmpty() || startedAt == null) {
             throw new IllegalArgumentException("领取参数不能为空");
         }
@@ -110,7 +164,7 @@ public final class DevOnlyExecTaskStore {
             return new ExecClaimResult.DefiniteFailure("未能开始本次领取事务，连接不可继续复用", false);
         }
         try {
-            byte[] locked = lockPending();
+            byte[] locked = requestKey == null ? lockPending() : lockPending(requestKey);
             if (locked == null) {
                 return finishClaim(new ExecClaimResult.None(true));
             }
@@ -240,15 +294,72 @@ public final class DevOnlyExecTaskStore {
     private byte[] lockPending() throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(DevOnlyExecSql.LOCK_PENDING);
              ResultSet rows = statement.executeQuery()) {
-            if (!rows.next()) {
-                return null;
-            }
-            byte[] taskId = rows.getBytes(1);
-            if (rows.next()) {
-                throw new SQLException("领取锁定了多行");
-            }
-            return taskId;
+            return one(rows, "领取锁定了多行");
         }
+    }
+
+    private byte[] lockPending(String requestKey) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(DevOnlyExecSql.LOCK_PENDING_BY_REQUEST_KEY)) {
+            statement.setString(1, requestKey);
+            try (ResultSet rows = statement.executeQuery()) {
+                return one(rows, "领取锁定了多行");
+            }
+        }
+    }
+
+    private TaskState selectTaskState(String requestKey) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(DevOnlyExecSql.SELECT_TASK_STATE)) {
+            statement.setString(1, requestKey);
+            try (ResultSet rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    return null;
+                }
+                TaskState state = new TaskState(
+                        RawPayloadRef.fromBytes(rows.getBytes(1)),
+                        rows.getString(2),
+                        rows.getString(3),
+                        rows.getString(4),
+                        rows.getString(5));
+                if (rows.next()) {
+                    throw new SQLException("同一请求键读到多行");
+                }
+                return state;
+            }
+        }
+    }
+
+    private AttemptState selectAttempt(RawPayloadRef taskId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(DevOnlyExecSql.SELECT_ATTEMPT_STATE)) {
+            statement.setBytes(1, taskId.toBytes());
+            try (ResultSet rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    return null;
+                }
+                int lengthValue = rows.getInt(4);
+                Integer length = rows.wasNull() ? null : lengthValue;
+                AttemptState state = new AttemptState(
+                        rows.getString(1),
+                        rows.getString(2),
+                        rows.getString(3),
+                        length,
+                        rows.getBytes(5));
+                if (rows.next()) {
+                    throw new SQLException("同一任务读到多次尝试");
+                }
+                return state;
+            }
+        }
+    }
+
+    private static byte[] one(ResultSet rows, String many) throws SQLException {
+        if (!rows.next()) {
+            return null;
+        }
+        byte[] value = rows.getBytes(1);
+        if (rows.next()) {
+            throw new SQLException(many);
+        }
+        return value;
     }
 
     private byte[] selectPayloadRef(byte[] taskId) throws SQLException {
@@ -439,5 +550,21 @@ public final class DevOnlyExecTaskStore {
     }
 
     private record StoredTask(RawPayloadRef taskId, String taskType, RawPayloadRef rawPayloadRef) {
+    }
+
+    private record TaskState(
+            RawPayloadRef taskId,
+            String status,
+            String workerId,
+            String failureCategory,
+            String failureDetail) {
+    }
+
+    private record AttemptState(
+            String outcome,
+            String failureCategory,
+            String pipelineOutcome,
+            Integer payloadLength,
+            byte[] payloadSha256) {
     }
 }

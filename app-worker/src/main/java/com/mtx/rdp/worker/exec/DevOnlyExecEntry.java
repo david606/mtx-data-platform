@@ -21,7 +21,23 @@ public final class DevOnlyExecEntry {
             String database,
             DevOnlyExecWorker worker) {
         return admit(explicitlyEnabled, placement, scope, host, port, database, worker,
-                worker == null ? null : worker.executionConnection());
+                worker == null ? null : worker.executionConnection(), false, null);
+    }
+
+    /**
+     * 只处理这个请求键。空键在启动保护之后拒绝，不会退回扫描其他 PENDING 任务。
+     */
+    public static DevOnlyExecRunResult runOnce(
+            boolean explicitlyEnabled,
+            String placement,
+            String scope,
+            String host,
+            int port,
+            String database,
+            DevOnlyExecWorker worker,
+            String requestKey) {
+        return admit(explicitlyEnabled, placement, scope, host, port, database, worker,
+                worker == null ? null : worker.executionConnection(), true, requestKey);
     }
 
     static DevOnlyExecRunResult admit(
@@ -33,10 +49,27 @@ public final class DevOnlyExecEntry {
             String database,
             DevOnlyExecWorker worker,
             Connection connection) {
+        return admit(explicitlyEnabled, placement, scope, host, port, database, worker, connection, false, null);
+    }
+
+    private static DevOnlyExecRunResult admit(
+            boolean explicitlyEnabled,
+            String placement,
+            String scope,
+            String host,
+            int port,
+            String database,
+            DevOnlyExecWorker worker,
+            Connection connection,
+            boolean onlyRequestKey,
+            String requestKey) {
         DevOnlyExecLaunchGuard.Decision decision = DevOnlyExecLaunchGuard.decide(
                 explicitlyEnabled, placement, scope, host, port, database);
         if (!decision.allowed()) {
             return rejected(decision.reason());
+        }
+        if (onlyRequestKey && (requestKey == null || requestKey.isEmpty())) {
+            return rejected("验收请求键不能为空");
         }
         if (worker == null) {
             throw new IllegalArgumentException("执行者不能为空");
@@ -48,7 +81,11 @@ public final class DevOnlyExecEntry {
         if (!target.allowed()) {
             return rejected(target.reason());
         }
-        return worker.runOnce(new Permit(connection));
+        Permit permit = new Permit(connection);
+        if (onlyRequestKey) {
+            return worker.runAccepted(permit, requestKey);
+        }
+        return worker.runOnce(permit);
     }
 
     private static DevOnlyExecRunResult rejected(String reason) {

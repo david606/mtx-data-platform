@@ -35,12 +35,16 @@ class DevOnlyExecTaskStoreTest {
                 DevOnlyExecSql.SELECT_BY_REQUEST_KEY,
                 DevOnlyExecSql.INSERT_TASK,
                 DevOnlyExecSql.LOCK_PENDING,
+                DevOnlyExecSql.LOCK_PENDING_BY_REQUEST_KEY,
+                DevOnlyExecSql.SELECT_TASK_STATE,
+                DevOnlyExecSql.SELECT_ATTEMPT_STATE,
                 DevOnlyExecSql.SELECT_PAYLOAD_REF,
                 DevOnlyExecSql.MARK_RUNNING,
                 DevOnlyExecSql.INSERT_ATTEMPT,
                 DevOnlyExecSql.COMPLETE_TASK,
                 DevOnlyExecSql.COMPLETE_ATTEMPT)) {
             assertTrue(sql.contains("mtx_rdp_dev_only.dev_only_exec_"));
+            assertFalse(sql.contains("DELETE"));
             assertFalse(sql.contains("USE "));
             assertFalse(sql.contains("ON DUPLICATE KEY UPDATE"));
         }
@@ -144,6 +148,67 @@ class DevOnlyExecTaskStoreTest {
         assertInstanceOf(ExecCreateResult.DefiniteFailure.class, result);
         assertEquals(1, script.rollbacks);
         assertEquals(0, script.commits);
+    }
+
+    @Test
+    void claimByRequestKeyDoesNotLockAnotherPendingTask() {
+        Script script = pendingScript();
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT, "Key-A");
+
+        assertInstanceOf(ExecClaimResult.Claimed.class, result);
+        assertEquals(List.of(
+                DevOnlyExecSql.LOCK_PENDING_BY_REQUEST_KEY,
+                DevOnlyExecSql.SELECT_PAYLOAD_REF,
+                DevOnlyExecSql.MARK_RUNNING,
+                DevOnlyExecSql.INSERT_ATTEMPT), script.sql);
+        assertEquals("Key-A", script.boundStrings.get(0));
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.equals(DevOnlyExecSql.LOCK_PENDING)));
+    }
+
+    @Test
+    void readSnapshotDoesNotWrite() {
+        Script script = new Script();
+        script.storedTaskId = RawPayloadRef.generate().toBytes();
+        script.status = "SUCCEEDED";
+        script.workerText = worker();
+        script.attemptOutcome = "SUCCEEDED";
+        script.pipelineOutcome = "SUCCEEDED";
+        script.payloadLength = 4;
+        script.payloadSha = new byte[32];
+
+        DevOnlyExecRead read = new DevOnlyExecTaskStore(connection(script)).readSnapshot("Key-A");
+
+        DevOnlyExecRead.Ready ready = assertInstanceOf(DevOnlyExecRead.Ready.class, read);
+        assertEquals("SUCCEEDED", ready.snapshot().status());
+        assertEquals(4, ready.snapshot().payloadLength());
+        assertEquals(32, ready.snapshot().payloadSha256().length);
+        assertEquals(List.of(DevOnlyExecSql.SELECT_TASK_STATE, DevOnlyExecSql.SELECT_ATTEMPT_STATE), script.sql);
+        assertEquals(0, script.inserts);
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+    }
+
+    @Test
+    void missingSnapshotDoesNotInsert() {
+        Script script = new Script();
+
+        DevOnlyExecRead read = new DevOnlyExecTaskStore(connection(script)).readSnapshot("Key-A");
+
+        assertInstanceOf(DevOnlyExecRead.Missing.class, read);
+        assertEquals(List.of(DevOnlyExecSql.SELECT_TASK_STATE), script.sql);
+        assertEquals(0, script.inserts);
+    }
+
+    @Test
+    void readLeavesOpenTransactionUntouched() {
+        Script script = new Script();
+        script.autoCommit = false;
+
+        DevOnlyExecRead read = new DevOnlyExecTaskStore(connection(script)).readSnapshot("Key-A");
+
+        assertInstanceOf(DevOnlyExecRead.Unavailable.class, read);
+        assertEquals(0, script.sql.size());
     }
 
     @Test
@@ -371,7 +436,10 @@ class DevOnlyExecTaskStoreTest {
                         : script.storedTaskId != null);
         boolean hit = sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY) && requestHit
                 || sql.equals(DevOnlyExecSql.LOCK_PENDING) && script.pendingTaskId != null
-                || sql.equals(DevOnlyExecSql.SELECT_PAYLOAD_REF) && script.pendingRef != null;
+                || sql.equals(DevOnlyExecSql.LOCK_PENDING_BY_REQUEST_KEY) && script.pendingTaskId != null
+                || sql.equals(DevOnlyExecSql.SELECT_PAYLOAD_REF) && script.pendingRef != null
+                || sql.equals(DevOnlyExecSql.SELECT_TASK_STATE) && script.storedTaskId != null
+                || sql.equals(DevOnlyExecSql.SELECT_ATTEMPT_STATE) && script.attemptOutcome != null;
         boolean[] consumed = new boolean[1];
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getDeclaringClass() == Object.class) {
@@ -390,18 +458,51 @@ class DevOnlyExecTaskStoreTest {
                     if (sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)) {
                         yield column == 1 ? script.storedTaskId : script.storedRef;
                     }
-                    if (sql.equals(DevOnlyExecSql.LOCK_PENDING)) {
+                    if (sql.equals(DevOnlyExecSql.LOCK_PENDING)
+                            || sql.equals(DevOnlyExecSql.LOCK_PENDING_BY_REQUEST_KEY)) {
                         yield script.pendingTaskId;
+                    }
+                    if (sql.equals(DevOnlyExecSql.SELECT_TASK_STATE)) {
+                        yield script.storedTaskId;
+                    }
+                    if (sql.equals(DevOnlyExecSql.SELECT_ATTEMPT_STATE)) {
+                        yield script.payloadSha;
                     }
                     yield script.pendingRef;
                 }
-                case "getString" -> script.storedType;
+                case "getString" -> text(script, sql, (Integer) args[0]);
+                case "getInt" -> {
+                    script.lastNull = script.payloadLength == null;
+                    yield script.payloadLength == null ? 0 : script.payloadLength;
+                }
+                case "wasNull" -> script.lastNull;
                 case "close" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
         };
         return (ResultSet) Proxy.newProxyInstance(
                 ResultSet.class.getClassLoader(), new Class<?>[] {ResultSet.class}, handler);
+    }
+
+    private static String text(Script script, String sql, int column) {
+        if (sql.equals(DevOnlyExecSql.SELECT_TASK_STATE)) {
+            return switch (column) {
+                case 2 -> script.status;
+                case 3 -> script.workerText;
+                case 4 -> script.failureCategory;
+                case 5 -> script.failureDetail;
+                default -> throw new UnsupportedOperationException("column " + column);
+            };
+        }
+        if (sql.equals(DevOnlyExecSql.SELECT_ATTEMPT_STATE)) {
+            return switch (column) {
+                case 1 -> script.attemptOutcome;
+                case 2 -> script.attemptCategory;
+                case 3 -> script.pipelineOutcome;
+                default -> throw new UnsupportedOperationException("column " + column);
+            };
+        }
+        return script.storedType;
     }
 
     private static Object objectCall(Object proxy, String name, Object[] args) {
@@ -437,5 +538,15 @@ class DevOnlyExecTaskStoreTest {
         private byte[] pendingRef;
         private String requestKey;
         private Timestamp boundTimestamp;
+        private boolean lastNull;
+        private String status;
+        private String workerText;
+        private String failureCategory;
+        private String failureDetail;
+        private String attemptOutcome;
+        private String attemptCategory;
+        private String pipelineOutcome;
+        private Integer payloadLength;
+        private byte[] payloadSha;
     }
 }
