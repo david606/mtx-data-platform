@@ -1,8 +1,9 @@
 # DEV_ONLY Task / Worker 真实运行验收程序实现报告
 
-- 基线 HEAD：`d936aaa87736c1cdfc1c918b648c37701078090d`
-- 完成时间：2026-11-30 21:17 +0800
-- 结论：验收入口和离线测试已经写入 `app-worker`。本轮没有运行该入口，没有连接真实 MySQL，也没有启动 Worker
+- 实现基线：`d936aaa87736c1cdfc1c918b648c37701078090d`
+- 本轮复验基线：`4d970d0f14b71d4337ad9ed6c233788667fc999c`
+- 复验时间：2026-11-30 21:50 +0800
+- 结论：手动入口可以在未启用时由下面的命令启动并立即退出。全仓库 `./mvnw -B clean verify` 通过。本轮没有把验收开关设为 `true`，没有连接真实 MySQL，也没有启动 `WorkerApplication`
 
 ## 1. 变更前
 
@@ -91,7 +92,9 @@ sequenceDiagram
 
 任务创建调用 `DevOnlyExecTaskStore.create`。同参数第二次必须返回已有任务。不同参数使用另一个 `task_type`，必须返回冲突。任一结果不是预期，或者提交结果未知，就不领取。
 
-Worker 走 `DevOnlyExecEntry.runOnce(..., requestKey)`。锁定语句是带 `request_key = ?` 的 `FOR UPDATE SKIP LOCKED`，没有匹配行时返回空领取，不锁定其他 `PENDING`。Pipeline 使用现有的内存四阶段：`InMemoryMessageConnector`、`Utf8StructureTransform`、`RequiredStructureCheck`、`InMemoryRecordWriter`。这不是 Doris 写入，也不启动 Kafka。
+Worker 走 `DevOnlyExecEntry.runOnce(..., requestKey)`。锁定语句是带 `request_key = ?` 的 `FOR UPDATE SKIP LOCKED`，没有匹配行时返回空领取，不锁定其他 `PENDING`。无请求键的 `runOnce` 仍会扫描最早的 `PENDING`，验收程序不调用它。
+
+这里的 Pipeline 只是内存四阶段：`InMemoryMessageConnector`、`Utf8StructureTransform`、`RequiredStructureCheck`、`InMemoryRecordWriter`。它检查的是这一条原文能否通过现有内存编排。它不是 Doris 写入验收，也不是 Kafka 端到端验收。
 
 完成后只执行 `SELECT` 观察任务状态、尝试结果、长度和 SHA-256。程序没有 `DELETE`、`DROP` 或 `TRUNCATE`。提交结果未知时不关闭连接，避免驱动在关闭时回滚。
 
@@ -134,3 +137,107 @@ Worker 走 `DevOnlyExecEntry.runOnce(..., requestKey)`。锁定语句是带 `req
 - 不把这次运行交给 `WorkerApplication`，也不打开 Kafka、Doris 或 Nacos。
 - 提交结果未知时停止人工处理，不自动重领、不自动重放。
 - 数据保留到另一次清理授权。授权前不执行 `DELETE`。
+
+## 7. 手动启动
+
+`app-worker` 的 `spring-boot-maven-plugin` 固定主类是 `com.mtx.rdp.worker.WorkerApplication`。`scripts/start-local.sh worker` 会执行 `./mvnw -pl app-worker spring-boot:run`，因此不能用来启动验收。直接 `java -jar` 运行 repackage 后的 Worker 包也会进入 `WorkerApplication`。
+
+仓库没有配置 `exec-maven-plugin`。单独调用 `org.codehaus.mojo:exec-maven-plugin:3.5.0:java` 时，插件类加载器找不到 `com.mtx.rdp.core.payload.RawPayloadStore`，主类没有执行。可用的启动方式是先编译，再用各模块的 `target/classes` 排在依赖类路径前面，运行 `DevOnlyExecAcceptanceMain`。
+
+在仓库根目录执行：
+
+```bash
+./mvnw -B -pl app-worker -am compile && ./mvnw -B -pl app-worker -q dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/acceptance-classpath.txt && java -cp "app-worker/target/classes:platform-writer/target/classes:platform-pipeline/target/classes:platform-quality/target/classes:platform-transform/target/classes:platform-connector/target/classes:platform-messaging/target/classes:platform-core/target/classes:platform-common/target/classes:$(cat app-worker/target/acceptance-classpath.txt)" com.mtx.rdp.worker.exec.DevOnlyExecAcceptanceMain
+```
+
+这条命令在 2026-11-30 21:49 +0800 实际执行过。当时没有设置 `MTX_RDP_DEV_EXEC_ACCEPTANCE`。同时放了一个不可连接的 `MTX_RDP_DEV_MYSQL_HOST=192.0.2.1` 和一个只用于核对输出的假口令。进程约 0.2 秒结束，标准错误只有 `DEV_ONLY 验收未显式打开`，退出码是 2。输出里没有假口令，没有 Spring Boot 启动横幅，也没有 JDBC 连接错误。如果真的去连 `192.0.2.1`，不会在这一瞬间只打印这句设置错误。
+
+正式启用时仍使用上面的主类和类路径，另外在 `java` 进程的环境中提供下面的变量。口令不要写进这条命令：
+
+| 变量 | 要求 |
+| --- | --- |
+| `MTX_RDP_DEV_EXEC_ACCEPTANCE` | 只有精确的 `true` 才继续。`false`、空值和未设置都在连接前退出 |
+| `MTX_RDP_DEV_EXEC_PLACEMENT` | `LOCAL` |
+| `MTX_RDP_DEV_EXEC_SCOPE` | `DEV_ONLY` |
+| `MTX_RDP_DEV_MYSQL_HOST` | `127.0.0.1`、`localhost` 或 `::1` |
+| `MTX_RDP_DEV_MYSQL_PORT` | `3306` |
+| `MTX_RDP_DEV_MYSQL_DATABASE` | `mtx_rdp_dev_only` |
+| `MTX_RDP_DEV_MYSQL_USER` | 非 root 的 DEV_ONLY 账号 |
+| `MTX_RDP_DEV_MYSQL_PASSWORD` | 只从受保护的环境进入进程 |
+| `MTX_RDP_DEV_EXEC_REQUEST_KEY` | 本次唯一键，不 trim |
+| `MTX_RDP_DEV_EXEC_TASK_TYPE` | 本次任务类型 |
+| `MTX_RDP_DEV_EXEC_PAYLOAD` | 明确给出的 UTF-8 测试原文 |
+
+不包含口令的变量示例：
+
+```bash
+export MTX_RDP_DEV_EXEC_PLACEMENT=LOCAL
+export MTX_RDP_DEV_EXEC_SCOPE=DEV_ONLY
+export MTX_RDP_DEV_MYSQL_HOST=127.0.0.1
+export MTX_RDP_DEV_MYSQL_PORT=3306
+export MTX_RDP_DEV_MYSQL_DATABASE=mtx_rdp_dev_only
+export MTX_RDP_DEV_MYSQL_USER=mtx_rdp_dev
+export MTX_RDP_DEV_EXEC_REQUEST_KEY=dev-only-accept-b56abb5-20261130-01
+export MTX_RDP_DEV_EXEC_TASK_TYPE=sync
+export MTX_RDP_DEV_EXEC_PAYLOAD=acceptance
+```
+
+口令使用与 `scripts/start-local.sh` 相同的约束：文件模式必须是仅所有者可读写，只导出 `MTX_RDP_DEV_MYSQL_USER` 和 `MTX_RDP_DEV_MYSQL_PASSWORD`，不打印取值。当前 shell 先执行 `set +o xtrace`，不要用 `set -x`，也不要在口令已经导出时给 Maven 加 `-X`。不要把口令放在 `java` 或 `./mvnw` 的参数里，否则它会进入 shell 历史和进程列表。也可以在不回显的情况下读取：
+
+```bash
+set +o xtrace
+IFS= read -rs MTX_RDP_DEV_MYSQL_PASSWORD
+export MTX_RDP_DEV_MYSQL_PASSWORD
+```
+
+`DevOnlyExecAcceptanceSettings.toString()` 和验收报告都不包含口令。连接失败时，异常文本里的口令会替换成 `***`。这次未启用运行的输出也没有出现假口令。
+
+退出码来自 `DevOnlyExecAcceptanceMain` 的实际分支：
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 执行结果和只读观察一致。`VERIFIED` 表示内存 Pipeline 成功。`OBSERVED` 表示失败结果已经被核对，包括 Pipeline 失败和摘要失败。这两种情况都是 0，不能只靠退出码把成功和已核对的失败分开，要看报告里的 `stage` |
+| 1 | 已经进入验收后停止。包括请求键已存在、读回不一致、幂等或冲突不符合预期、提交结果未知、观察不一致，以及连接准入拒绝。报告阶段是 `STOPPED` 或 `REJECTED` |
+| 2 | 环境变量没有通过。进程在 `DriverManager.getConnection` 之前结束，没有验收报告 |
+
+连接本身失败时，主类抛出未捕获的 `IllegalStateException`，不是上面的三个退出码。那种情况下还没有进入任务领取。
+
+## 8. 本轮边界复验
+
+只读核对当前代码，没有改 Java：
+
+- 验收执行调用的是带本次 `request_key` 的 `DevOnlyExecEntry.runOnce`，Worker 接着调用 `runAccepted`。
+- 按键锁定只匹配 `status = 'PENDING' AND request_key = ?`。验收路径不调用无键领取。
+- 准入读取的是 `worker.executionConnection()`，也就是任务存储构造时的那条连接。
+- 预期摘要由 `PayloadDigestExpectation` 保存这次输入字节的长度和 SHA-256，并且只对本次引用返回。
+- 摘要不一致、读取失败或预期缺失时，Worker 不调用 Pipeline。
+- 领取或完成提交结果未知时，验收返回停止，不再次调用入口，也不读取快照后重写状态。
+- `DevOnlyExecAcceptance`、`DevOnlyExecAcceptanceMain` 和 `DevOnlyExecSql` 没有 `DELETE`、`DROP` 或 `TRUNCATE`。报告对象的 `dataDeleted()` 固定返回 false。
+- 口令不在设置文本和验收报告中。
+
+## 9. 全仓库构建
+
+命令：
+
+```bash
+./mvnw -B clean verify
+```
+
+结束时间：2026-11-30 21:50:43 +0800。结果：`BUILD SUCCESS`，耗时 1 分 18 秒。十个模块全部参与。没有跳过测试，也没有关闭检查。
+
+| 模块 | 测试 |
+| --- | --- |
+| `platform-common` | 31 通过，0 失败，0 跳过 |
+| `platform-core` | 25 通过，0 失败，0 跳过 |
+| `platform-messaging` | 5 通过，0 失败，1 跳过 |
+| `platform-connector` | 12 通过，0 失败，0 跳过 |
+| `platform-transform` | 5 通过，0 失败，0 跳过 |
+| `platform-quality` | 3 通过，0 失败，0 跳过 |
+| `platform-writer` | 46 通过，0 失败，0 跳过 |
+| `platform-pipeline` | 18 通过，0 失败，0 跳过 |
+| `app-admin` | 29 通过，0 失败，0 跳过 |
+| `app-worker` | 107 通过，0 失败，1 跳过 |
+
+合计 283 条，281 通过，0 失败，2 跳过。跳过的仍是 `DevOnlyKafkaLiveTest` 和 `DevOnlyRawPayloadProbeLiveTest`。本轮没有设置它们的环境变量，也没有设置 `MTX_RDP_DEV_EXEC_ACCEPTANCE=true`。
+
+报告更新后 `git diff --check` 退出码为 0。`git status --short` 只有这份报告被修改。HEAD 仍是 `4d970d0f14b71d4337ad9ed6c233788667fc999c`。没有提交，也没有推送。
