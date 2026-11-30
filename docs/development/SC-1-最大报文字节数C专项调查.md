@@ -1,8 +1,8 @@
 # SC-1 最大报文字节数 C 专项调查
 
-- 状态：只读调查。不决定 C，不授予 Java、DDL 或服务器操作
-- V2 仓库基线：调查时工作区已包含 2026-11-30 的 SC-1 决定记录。本文件不改那些决定
-- trade-flow HEAD：`f261de83c8ef8e1f0d52a32b87aff328761137d2`。工作区另有未跟踪目录 `investigation/`，本轮没有读取
+- 状态：只读调查。不决定 C，不授予 Java、DDL 或服务器操作。2026-11-30 第二轮没有连接数据库，因为开发目标不能唯一确定
+- V2 仓库基线：`3670a70381ca`
+- trade-flow HEAD：`f261de83c8ef8e1f0d52a32b87aff328761137d2`。工作区另有未跟踪目录 `investigation/`，两轮都没有读取
 - 调查日期：2026-11-30
 - 旧系统行为不是 V2 设计决定
 
@@ -160,10 +160,30 @@ SHA-256 同时用于分片、查找和同一来源下的内容幂等。它不是
 
 最少还要：
 
-1. 在能完成握手的网络上，先执行只读身份查询：`CURRENT_USER()`、`SHOW GRANTS`、`@@version`、`@@global.max_allowed_packet` 与会话值。权限不是只读就停止。
+1. 先指定唯一的开发 MySQL 主机、端口、库名，以及一个非 root 的只读账号。第 9 节说明当前仓库不能同时满足这几项。指定之后再执行只读身份查询：`CURRENT_USER()`、`SHOW GRANTS`、`@@version`、`@@global.max_allowed_packet` 与会话值。权限不是只读就停止。
 2. 只查 `information_schema.TABLES` 中 `trade_storage` 与 `trade_storage_blob` 的实际表名、`TABLE_ROWS`、`DATA_LENGTH`、`INDEX_LENGTH`、`AVG_ROW_LENGTH`。用行数估算决定能不能做下一步。`AVG_ROW_LENGTH` 不拿来当最大正文。
 3. 得到批准后，按分表汇总元数据上的 `payload_length`，分组至少包括 `source_system`、`content_type`、`content_storage_type`。先不要 `OCTET_LENGTH(content)`，也不要导出正文。空、NULL 和长度不一致要分开计数。
 4. 抽查时只比对 `payload_length` 与 `OCTET_LENGTH(content)` 是否相等，不取出正文。范围、分表号和超时要事先写明。
 5. 四个平台各需要能对上传输或保存口径的完整订单原文。POS 推送、京东与回执一致的原文、美团带传输对照的订单详情、淘宝闪购订单详情，现在都没有。
 
 在第 1 步完成之前，不查询正文，也不确定 C。
+
+## 9. 2026-11-30 开发目标核实
+
+本轮没有发起数据库连接，没有扫描其他地址，也没有改用上一轮的公网地址。上一轮的 `81.70.59.128:3306` 不在下面的开发配置里，本轮不连接。
+
+| 来源 | 地址与库 | 账号 | 能证明什么 | 不能证明什么 |
+| --- | --- | --- | --- | --- |
+| V2 `application-company.yml` | `192.168.1.50:3306`，库 `mtx_rdp_dev_only` | 环境变量占位，文件里没有账号值 | 公司开发配置声明了这个 DEV_ONLY 库 | 不是 `trade_flow`，也没有 Storage 分表声明。Nacos 是否覆盖它，未查 |
+| V2 `application-local.yml` | `127.0.0.1:3306`，库 `mtx_rdp_dev_only` | 同上，环境变量占位 | 本机开发配置声明了另一个 DEV_ONLY 库 | 同上。本机 3306 上实际有没有这个库，未查 |
+| V2 `application.yml` | Nacos 地址是空的环境变量占位 | 不记录 | 未设置时不会指向一个具体配置中心 | 没有读取运行中的 Nacos |
+| trade-flow `nacos-local/trade-ingress-infra-dev.yaml` | `192.168.1.161:3306/trade_flow` | 文件中的用户名是 `root` | 这份已入库的本地配置声明了该库 | 不是只读账号。本轮禁止用 root 连接 |
+| trade-flow `nacos-test/trade-ingress-infra-test.yaml` | 同一主机、端口和库 `trade_flow` | 同样是 `root` | 测试配置与本地配置指向同一台 MySQL | 不能把这台机器单独叫成当前开发环境。文件头注释仍写「本地 dev」 |
+| trade-flow `nacos-local` 与 `nacos-test` 的 analytics、query YAML | 同样是 `192.168.1.161:3306` 的 `trade_flow` 或 `trade_analytics` | 本轮不抄录口令 | 仓库里的本地和测试数据源声明一致 | 没有核对 Nacos 上正在发布的内容 |
+| trade-flow 生产 YAML | Ingress 与 Analytics 写 `127.0.0.1:3306`。Query 写 `172.21.0.7:3306`。Flink CDC 属性写 `172.21.0.7` 与 `172.21.0.9` | 不记录 | 这些是生产配置声明 | 本轮不连接。它们也不是已证明的开发地址 |
+
+因此没有一个同时满足这些条件的目标：配置明确属于开发、不是测试或生产、库是 `trade_flow`、账号是已授权的非 root 只读账号、并且能证明它就是当前正在运行的开发 MySQL。
+
+本轮没有执行第 4 节到第 7 节的查询。`max_allowed_packet`、实际分表、`TABLE_ROWS` 和 `payload_length` 分布仍然未证实。A、B、C 的结论与第 7 节相同：不能确定 C，也不选择 `MEDIUMBLOB` 或 `LONGBLOB`。
+
+下一步只需要负责人给出一项：开发 MySQL 的主机、端口、库名，以及非 root 只读账号的使用授权。不要把 root 或生产地址填进来。授权写明之后，再从只读身份查询开始。
