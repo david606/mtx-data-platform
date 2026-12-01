@@ -1,5 +1,6 @@
 package com.mtx.rdp.worker.exec;
 
+import com.mtx.rdp.writer.exec.DevOnlyRunningRead;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -18,6 +19,8 @@ import org.springframework.context.SmartLifecycle;
  * 3. 未知提交、领取失败、完成失败和未预期异常都停止后续领取，不重试，也不另开连接。
  * 4. 一条任务已经提交为失败时，可以继续领取另一条。不恢复 RUNNING，也不重放 Pipeline。
  * 5. 同一条 JDBC 连接只由一个线程调用。
+ * 6. 领取前先只读扫描遗留 RUNNING。扫描失败则不领取。扫描不改任务，也不调用 Pipeline。
+ * 7. Pipeline 没有独立执行超时。JDBC 超时不能结束一次停在 Pipeline 里的执行。
  * </pre>
  */
 public final class WorkerTaskExecution implements SmartLifecycle {
@@ -171,6 +174,9 @@ public final class WorkerTaskExecution implements SmartLifecycle {
 
     private void loop() {
         try {
+            if (!stopRequested.get() && !reportRunning()) {
+                return;
+            }
             while (!stopRequested.get()) {
                 DevOnlyExecRunResult result;
                 try {
@@ -195,6 +201,39 @@ public final class WorkerTaskExecution implements SmartLifecycle {
             running = false;
             finished.countDown();
         }
+    }
+
+    private boolean reportRunning() {
+        DevOnlyRunningRead read;
+        try {
+            read = DevOnlyExecEntry.readRunning(true, placement, scope, host, port, database, worker);
+        } catch (RuntimeException exception) {
+            log.error("DEV_ONLY 启动检查失败，停止领取，不重试", exception);
+            return false;
+        }
+        if (!(read instanceof DevOnlyRunningRead.Found found)) {
+            log.error("DEV_ONLY 启动检查失败，停止领取 detail={}", read instanceof DevOnlyRunningRead.Unavailable unavailable
+                    ? unavailable.detail()
+                    : "扫描结果无效");
+            return false;
+        }
+        if (found.tasks().isEmpty()) {
+            log.info("DEV_ONLY 启动扫描遗留 RUNNING 数量=0");
+            return true;
+        }
+        log.info("DEV_ONLY 启动扫描遗留 RUNNING 数量={}", found.tasks().size());
+        for (DevOnlyRunningRead.Task task : found.tasks()) {
+            log.info(
+                    "DEV_ONLY 遗留 RUNNING taskId={} workerId={} startedAt={} attemptId={} "
+                            + "attemptWorkerId={} attemptStartedAt={}",
+                    task.taskId().text(),
+                    task.workerId(),
+                    task.startedAt(),
+                    task.attemptId() == null ? "无" : task.attemptId().text(),
+                    task.attemptWorkerId() == null ? "无" : task.attemptWorkerId(),
+                    task.attemptStartedAt() == null ? "无" : task.attemptStartedAt());
+        }
+        return true;
     }
 
     private boolean pause() {

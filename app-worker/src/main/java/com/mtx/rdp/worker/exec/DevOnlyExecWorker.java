@@ -10,6 +10,7 @@ import com.mtx.rdp.core.pipeline.PipelineInput;
 import com.mtx.rdp.core.pipeline.PipelineOutcome;
 import com.mtx.rdp.pipeline.SinglePassPipeline;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
+import com.mtx.rdp.writer.exec.DevOnlyRunningRead;
 import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrity;
 import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader;
 import java.sql.Connection;
@@ -104,6 +105,26 @@ public final class DevOnlyExecWorker {
 
     DevOnlyExecRunResult runOnce(DevOnlyExecEntry.Permit permit) {
         return claimAndExecute(permit, null);
+    }
+
+    /**
+     * 启动扫描只读取遗留 RUNNING。不领取，不完成，也不调用 Pipeline。
+     */
+    DevOnlyRunningRead readRunning(DevOnlyExecEntry.Permit permit) {
+        if (permit == null) {
+            throw new IllegalArgumentException("缺少已通过的启动许可");
+        }
+        if (permit.connection() != tasks.executionConnection()) {
+            return new DevOnlyRunningRead.Unavailable("校验连接与执行连接不一致", true);
+        }
+        if (stopped) {
+            return new DevOnlyRunningRead.Unavailable("执行者已停机", true);
+        }
+        DevOnlyRunningRead read = tasks.readRunning();
+        if (!(read instanceof DevOnlyRunningRead.Found)) {
+            release(read.connectionReusable());
+        }
+        return read;
     }
 
     DevOnlyExecRunResult runAccepted(DevOnlyExecEntry.Permit permit, String requestKey) {

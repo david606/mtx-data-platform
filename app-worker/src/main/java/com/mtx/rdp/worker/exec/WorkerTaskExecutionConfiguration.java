@@ -39,10 +39,11 @@ public class WorkerTaskExecutionConfiguration {
         properties.requireReady();
         ConnectionOpener opener = openers.getIfAvailable(
                 () -> WorkerTaskExecutionConfiguration::openDriverManager);
-        Connection connection = opener.open(properties);
-        if (connection == null) {
+        Connection opened = opener.open(properties);
+        if (opened == null) {
             throw new IllegalStateException("数据库连接不能为空");
         }
+        Connection connection = DevOnlyJdbcTimeouts.limitStatements(opened, properties.statementTimeoutSeconds());
         try {
             DevOnlyExecTaskStore tasks = new DevOnlyExecTaskStore(connection);
             DevOnlyExecLaunchGuard.Decision target = DevOnlyJdbcTarget.inspect(connection);
@@ -73,12 +74,10 @@ public class WorkerTaskExecutionConfiguration {
     }
 
     private static Connection openDriverManager(WorkerTaskExecutionProperties properties) {
-        String url = "jdbc:mysql://" + authority(properties.getHost()) + ":" + properties.getPort()
-                + "/" + properties.getDatabase()
-                + "?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8&connectionTimeZone=UTC";
+        String url = DevOnlyJdbcTimeouts.jdbcUrl(properties);
         try {
             Class.forName("com.mysql.cj.jdbc.Driver");
-            Properties client = new Properties();
+            Properties client = DevOnlyJdbcTimeouts.driverProperties(properties);
             client.setProperty("user", properties.getUser());
             client.setProperty("password", properties.getPassword());
             return DriverManager.getConnection(url, client);
@@ -87,13 +86,6 @@ public class WorkerTaskExecutionConfiguration {
                     "连接本机 DEV_ONLY MySQL 失败: " + redact(exception.getMessage(), properties.getPassword()),
                     exception);
         }
-    }
-
-    private static String authority(String host) {
-        if ("::1".equals(host)) {
-            return "[::1]";
-        }
-        return host;
     }
 
     private static void closeQuietly(Connection connection, String password, RuntimeException failure) {

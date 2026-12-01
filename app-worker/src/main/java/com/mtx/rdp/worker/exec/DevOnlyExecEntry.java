@@ -1,5 +1,6 @@
 package com.mtx.rdp.worker.exec;
 
+import com.mtx.rdp.writer.exec.DevOnlyRunningRead;
 import java.sql.Connection;
 
 /**
@@ -38,6 +39,36 @@ public final class DevOnlyExecEntry {
             String requestKey) {
         return admit(explicitlyEnabled, placement, scope, host, port, database, worker,
                 worker == null ? null : worker.executionConnection(), true, requestKey);
+    }
+
+    /**
+     * 在第一次领取之前只读扫描遗留 RUNNING。启动保护未通过时不查询。
+     */
+    public static DevOnlyRunningRead readRunning(
+            boolean explicitlyEnabled,
+            String placement,
+            String scope,
+            String host,
+            int port,
+            String database,
+            DevOnlyExecWorker worker) {
+        DevOnlyExecLaunchGuard.Decision decision = DevOnlyExecLaunchGuard.decide(
+                explicitlyEnabled, placement, scope, host, port, database);
+        if (!decision.allowed()) {
+            return new DevOnlyRunningRead.Unavailable(decision.reason(), true);
+        }
+        if (worker == null) {
+            throw new IllegalArgumentException("执行者不能为空");
+        }
+        Connection connection = worker.executionConnection();
+        if (connection == null) {
+            return new DevOnlyRunningRead.Unavailable("无法读取执行连接", true);
+        }
+        DevOnlyExecLaunchGuard.Decision target = DevOnlyJdbcTarget.inspect(connection);
+        if (!target.allowed()) {
+            return new DevOnlyRunningRead.Unavailable(target.reason(), true);
+        }
+        return worker.readRunning(new Permit(connection));
     }
 
     static DevOnlyExecRunResult admit(

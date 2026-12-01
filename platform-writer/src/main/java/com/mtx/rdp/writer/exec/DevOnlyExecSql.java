@@ -49,6 +49,17 @@ final class DevOnlyExecSql {
             FROM mtx_rdp_dev_only.dev_only_exec_attempt
             WHERE task_id = ?""";
 
+    static final String SELECT_RUNNING = """
+            SELECT task.task_id, task.worker_id, task.started_at,
+                   attempt.attempt_id, attempt.worker_id, attempt.started_at
+            FROM mtx_rdp_dev_only.dev_only_exec_task task
+            LEFT JOIN mtx_rdp_dev_only.dev_only_exec_attempt attempt
+                ON attempt.task_id = task.task_id
+               AND attempt.finished_at IS NULL
+               AND attempt.outcome IS NULL
+            WHERE task.status = 'RUNNING'
+            ORDER BY task.started_at, task.task_id""";
+
     static final String SELECT_PAYLOAD_REF = """
             SELECT raw_payload_ref
             FROM mtx_rdp_dev_only.dev_only_exec_task

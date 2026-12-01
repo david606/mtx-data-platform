@@ -209,6 +209,27 @@
       "defaultValue": ""
     },
     {
+      "name": "mtx.rdp.exec.connection-timeout",
+      "type": "java.time.Duration",
+      "description": "DEV_ONLY JDBC 连接建立超时。Duration 值带单位，例如 5s。传给 Connector/J connectTimeout 时换算为毫秒。",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "5s"
+    },
+    {
+      "name": "mtx.rdp.exec.statement-timeout",
+      "type": "java.time.Duration",
+      "description": "DEV_ONLY 普通 JDBC 语句超时。Duration 值必须是整数秒，例如 30s。传给 Statement.setQueryTimeout 时换算为秒。不作用于 commit。",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "30s"
+    },
+    {
+      "name": "mtx.rdp.exec.socket-timeout",
+      "type": "java.time.Duration",
+      "description": "DEV_ONLY JDBC Socket 读取超时。Duration 值带单位，例如 30s。传给 Connector/J socketTimeout 时换算为毫秒。",
+      "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties",
+      "defaultValue": "30s"
+    },
+    {
       "name": "mtx.rdp.exec.idle-interval",
       "type": "java.time.Duration",
       "sourceType": "com.mtx.rdp.worker.exec.WorkerTaskExecutionProperties"

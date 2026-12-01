@@ -30,6 +30,9 @@ mtx:
     role: worker
     exec:
       enabled: false
+      connection-timeout: 5s
+      statement-timeout: 30s
+      socket-timeout: 30s
     kafka:
       consumer:
         enabled: false

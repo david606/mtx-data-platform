@@ -15,6 +15,10 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * DEV_ONLY 任务和尝试的 JDBC 访问。
@@ -104,6 +108,29 @@ public final class DevOnlyExecTaskStore {
             throw new IllegalArgumentException("请求键不能为空");
         }
         return claimSelected(workerId, startedAt, requestKey);
+    }
+
+    /**
+     * 只读当前全部 RUNNING 任务和对应的未完成尝试。不开启事务，不锁定，也不更新行。
+     */
+    public DevOnlyRunningRead readRunning() {
+        if (closed) {
+            return new DevOnlyRunningRead.Unavailable("连接已关闭", false);
+        }
+        Boolean autoCommit = readAutoCommit();
+        if (autoCommit == null) {
+            return new DevOnlyRunningRead.Unavailable("无法读取连接事务状态，连接不可继续复用", false);
+        }
+        if (!autoCommit) {
+            return new DevOnlyRunningRead.Unavailable("连接已有未提交事务，本次扫描不接管", true);
+        }
+        try {
+            return selectRunning();
+        } catch (SQLException exception) {
+            return new DevOnlyRunningRead.Unavailable("启动扫描失败", false);
+        } catch (IllegalArgumentException exception) {
+            return new DevOnlyRunningRead.Unavailable("启动扫描读到的标识无效", false);
+        }
     }
 
     /**
@@ -349,6 +376,55 @@ public final class DevOnlyExecTaskStore {
                 return state;
             }
         }
+    }
+
+    private DevOnlyRunningRead selectRunning() throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(DevOnlyExecSql.SELECT_RUNNING);
+                ResultSet rows = statement.executeQuery()) {
+            List<DevOnlyRunningRead.Task> tasks = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            while (rows.next()) {
+                DevOnlyRunningRead read = appendRunning(tasks, seen, rows);
+                if (read != null) {
+                    return read;
+                }
+            }
+            return new DevOnlyRunningRead.Found(tasks, true);
+        }
+    }
+
+    private static DevOnlyRunningRead appendRunning(
+            List<DevOnlyRunningRead.Task> tasks, Set<String> seen, ResultSet rows) throws SQLException {
+        RawPayloadRef taskId = RawPayloadRef.fromBytes(rows.getBytes(1));
+        if (!seen.add(taskId.text())) {
+            return new DevOnlyRunningRead.Unavailable("同一任务读到多次未完成尝试", true);
+        }
+        String workerId = rows.getString(2);
+        Timestamp startedAt = rows.getTimestamp(3);
+        byte[] attemptBytes = rows.getBytes(4);
+        String attemptWorkerId = rows.getString(5);
+        Timestamp attemptStartedAt = rows.getTimestamp(6);
+        if (workerId == null || workerId.isBlank() || startedAt == null) {
+            return new DevOnlyRunningRead.Unavailable("RUNNING 行缺少执行者或开始时间", true);
+        }
+        if (attemptBytes == null) {
+            if (attemptWorkerId != null || attemptStartedAt != null) {
+                return new DevOnlyRunningRead.Unavailable("未完成尝试标识不完整", true);
+            }
+            tasks.add(new DevOnlyRunningRead.Task(taskId, workerId, startedAt.toInstant(), null, null, null));
+            return null;
+        }
+        if (attemptWorkerId == null || attemptWorkerId.isBlank() || attemptStartedAt == null) {
+            return new DevOnlyRunningRead.Unavailable("未完成尝试标识不完整", true);
+        }
+        tasks.add(new DevOnlyRunningRead.Task(
+                taskId,
+                workerId,
+                startedAt.toInstant(),
+                RawPayloadRef.fromBytes(attemptBytes),
+                attemptWorkerId,
+                attemptStartedAt.toInstant()));
+        return null;
     }
 
     private static byte[] one(ResultSet rows, String many) throws SQLException {

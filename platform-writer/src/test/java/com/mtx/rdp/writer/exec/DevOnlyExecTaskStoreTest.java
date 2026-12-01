@@ -19,6 +19,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ class DevOnlyExecTaskStoreTest {
                 DevOnlyExecSql.LOCK_PENDING_BY_REQUEST_KEY,
                 DevOnlyExecSql.SELECT_TASK_STATE,
                 DevOnlyExecSql.SELECT_ATTEMPT_STATE,
+                DevOnlyExecSql.SELECT_RUNNING,
                 DevOnlyExecSql.SELECT_PAYLOAD_REF,
                 DevOnlyExecSql.MARK_RUNNING,
                 DevOnlyExecSql.INSERT_ATTEMPT,
@@ -48,6 +50,9 @@ class DevOnlyExecTaskStoreTest {
             assertFalse(sql.contains("USE "));
             assertFalse(sql.contains("ON DUPLICATE KEY UPDATE"));
         }
+        assertFalse(DevOnlyExecSql.SELECT_RUNNING.contains("FOR UPDATE"));
+        assertFalse(DevOnlyExecSql.SELECT_RUNNING.contains("UPDATE "));
+        assertTrue(DevOnlyExecSql.SELECT_RUNNING.contains("status = 'RUNNING'"));
     }
 
     @Test
@@ -313,6 +318,157 @@ class DevOnlyExecTaskStoreTest {
     }
 
     @Test
+    void queryTimeoutBeforeCommitRollsBackAsDefiniteFailure() {
+        Script script = pendingScript();
+        script.queryFailure = new SQLTimeoutException("statement timed out");
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.DefiniteFailure.class, result);
+        assertEquals(List.of(DevOnlyExecSql.LOCK_PENDING), script.sql);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+        assertFalse(script.closed);
+        assertEquals(0, script.calls.stream().filter("commit"::equals).count());
+    }
+
+    @Test
+    void queryTimeoutBeforeCommitBecomesUnknownWhenRollbackFails() {
+        Script script = pendingScript();
+        script.queryFailure = new SQLTimeoutException("statement timed out");
+        script.rollbackFailure = new SQLException("rollback failed");
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.CommitUnknown.class, result);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+        assertTrue(script.closed);
+        assertEquals("close", script.calls.get(script.calls.size() - 1));
+    }
+
+    @Test
+    void commitTimeoutIsUnknownAndDoesNotCommitAgain() {
+        Script script = pendingScript();
+        script.commitFailure = new SQLTimeoutException("commit timed out");
+
+        ExecClaimResult result = new DevOnlyExecTaskStore(connection(script)).claim(worker(), MOMENT);
+
+        assertInstanceOf(ExecClaimResult.CommitUnknown.class, result);
+        assertEquals(4, script.sql.size());
+        assertEquals(1, script.calls.stream().filter("commit"::equals).count());
+        assertEquals(0, script.rollbacks);
+        assertTrue(script.closed);
+    }
+
+    @Test
+    void completeUpdateTimeoutRollsBackBeforeCommit() {
+        Script script = new Script();
+        script.updateFailure = new SQLTimeoutException("statement timed out");
+
+        ExecCompleteResult result = new DevOnlyExecTaskStore(connection(script)).complete(completion());
+
+        assertInstanceOf(ExecCompleteResult.DefiniteFailure.class, result);
+        assertEquals(List.of(DevOnlyExecSql.COMPLETE_TASK), script.sql);
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+        assertFalse(script.closed);
+    }
+
+    @Test
+    void completeCommitTimeoutIsUnknownAndDoesNotUpdateAgain() {
+        Script script = new Script();
+        script.commitFailure = new SQLTimeoutException("commit timed out");
+
+        ExecCompleteResult result = new DevOnlyExecTaskStore(connection(script)).complete(completion());
+
+        assertInstanceOf(ExecCompleteResult.CommitUnknown.class, result);
+        assertEquals(List.of(DevOnlyExecSql.COMPLETE_TASK, DevOnlyExecSql.COMPLETE_ATTEMPT), script.sql);
+        assertEquals(1, script.calls.stream().filter("commit"::equals).count());
+        assertEquals(0, script.rollbacks);
+        assertTrue(script.closed);
+    }
+
+    @Test
+    void readRunningReportsTaskAndUnfinishedAttemptWithoutWriting() {
+        Script script = runningScript();
+
+        DevOnlyRunningRead read = new DevOnlyExecTaskStore(connection(script)).readRunning();
+
+        DevOnlyRunningRead.Found found = assertInstanceOf(DevOnlyRunningRead.Found.class, read);
+        assertEquals(1, found.tasks().size());
+        DevOnlyRunningRead.Task task = found.tasks().get(0);
+        assertEquals(RawPayloadRef.fromBytes(script.runningTaskId), task.taskId());
+        assertEquals("old-worker", task.workerId());
+        assertEquals(MOMENT, task.startedAt());
+        assertEquals(RawPayloadRef.fromBytes(script.runningAttemptId), task.attemptId());
+        assertEquals("old-worker", task.attemptWorkerId());
+        assertEquals(MOMENT, task.attemptStartedAt());
+        assertEquals(List.of(DevOnlyExecSql.SELECT_RUNNING), script.sql);
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertFalse(script.closed);
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.contains("UPDATE") || sql.contains("INSERT") || sql.contains("DELETE")));
+    }
+
+    @Test
+    void readRunningEmptyIsNotAFailure() {
+        Script script = new Script();
+
+        DevOnlyRunningRead read = new DevOnlyExecTaskStore(connection(script)).readRunning();
+
+        DevOnlyRunningRead.Found found = assertInstanceOf(DevOnlyRunningRead.Found.class, read);
+        assertTrue(found.tasks().isEmpty());
+        assertEquals(List.of(DevOnlyExecSql.SELECT_RUNNING), script.sql);
+        assertEquals(0, script.commits);
+    }
+
+    @Test
+    void readRunningFailureDoesNotClaimOrUpdate() {
+        Script script = runningScript();
+        script.queryFailure = new SQLTimeoutException("statement timed out");
+
+        DevOnlyRunningRead read = new DevOnlyExecTaskStore(connection(script)).readRunning();
+
+        assertInstanceOf(DevOnlyRunningRead.Unavailable.class, read);
+        assertFalse(read.connectionReusable());
+        assertEquals(List.of(DevOnlyExecSql.SELECT_RUNNING), script.sql);
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertFalse(script.closed);
+    }
+
+    @Test
+    void duplicateUnfinishedAttemptFailsTheScanWithoutWriting() {
+        Script script = runningScript();
+        script.runningRows = 2;
+
+        DevOnlyRunningRead read = new DevOnlyExecTaskStore(connection(script)).readRunning();
+
+        DevOnlyRunningRead.Unavailable unavailable = assertInstanceOf(DevOnlyRunningRead.Unavailable.class, read);
+        assertEquals("同一任务读到多次未完成尝试", unavailable.detail());
+        assertEquals(0, script.commits);
+        assertEquals(0, script.rollbacks);
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.contains("UPDATE")));
+    }
+
+    @Test
+    void runningTaskIsNotClaimedByANewWorker() {
+        Script script = runningScript();
+        DevOnlyExecTaskStore store = new DevOnlyExecTaskStore(connection(script));
+
+        DevOnlyRunningRead read = store.readRunning();
+        ExecClaimResult claimed = store.claim(worker(), MOMENT);
+
+        assertInstanceOf(DevOnlyRunningRead.Found.class, read);
+        assertInstanceOf(ExecClaimResult.None.class, claimed);
+        assertTrue(script.sql.contains(DevOnlyExecSql.SELECT_RUNNING));
+        assertTrue(script.sql.contains(DevOnlyExecSql.LOCK_PENDING));
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.equals(DevOnlyExecSql.MARK_RUNNING)));
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.equals(DevOnlyExecSql.INSERT_ATTEMPT)));
+    }
+
+    @Test
     void completeCommitFailureDoesNotIssueAnotherUpdate() {
         Script script = new Script();
         script.commitFailure = new SQLException("commit failed");
@@ -323,6 +479,14 @@ class DevOnlyExecTaskStoreTest {
         assertEquals(List.of(DevOnlyExecSql.COMPLETE_TASK, DevOnlyExecSql.COMPLETE_ATTEMPT), script.sql);
         assertEquals(0, script.rollbacks);
         assertTrue(script.closed);
+    }
+
+    private static Script runningScript() {
+        Script script = new Script();
+        script.runningRows = 1;
+        script.runningTaskId = RawPayloadRef.generate().toBytes();
+        script.runningAttemptId = RawPayloadRef.generate().toBytes();
+        return script;
     }
 
     private static Script pendingScript() {
@@ -372,6 +536,9 @@ class DevOnlyExecTaskStoreTest {
                 case "rollback" -> {
                     script.calls.add("rollback");
                     script.rollbacks++;
+                    if (script.rollbackFailure != null) {
+                        throw script.rollbackFailure;
+                    }
                     yield null;
                 }
                 case "close" -> {
@@ -412,7 +579,12 @@ class DevOnlyExecTaskStoreTest {
                     yield null;
                 }
                 case "executeUpdate" -> updateCount(script, sql);
-                case "executeQuery" -> query(script, sql);
+                case "executeQuery" -> {
+                    if (script.queryFailure != null) {
+                        throw script.queryFailure;
+                    }
+                    yield query(script, sql);
+                }
                 case "close" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
@@ -422,6 +594,9 @@ class DevOnlyExecTaskStoreTest {
     }
 
     private static int updateCount(Script script, String sql) throws SQLException {
+        if (script.updateFailure != null) {
+            throw script.updateFailure;
+        }
         if (sql.equals(DevOnlyExecSql.INSERT_TASK)) {
             script.inserts++;
             if (script.insertFailure != null) {
@@ -461,19 +636,20 @@ class DevOnlyExecTaskStoreTest {
                 || sql.equals(DevOnlyExecSql.SELECT_PAYLOAD_REF) && script.pendingRef != null
                 || sql.equals(DevOnlyExecSql.SELECT_TASK_STATE) && script.storedTaskId != null
                 || sql.equals(DevOnlyExecSql.SELECT_ATTEMPT_STATE) && script.attemptOutcome != null;
-        boolean[] consumed = new boolean[1];
+        int[] remaining = new int[] {sql.equals(DevOnlyExecSql.SELECT_RUNNING) ? script.runningRows : (hit ? 1 : 0)};
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getDeclaringClass() == Object.class) {
                 return objectCall(proxy, method.getName(), args);
             }
             return switch (method.getName()) {
                 case "next" -> {
-                    if (!hit || consumed[0]) {
+                    if (remaining[0] <= 0) {
                         yield false;
                     }
-                    consumed[0] = true;
+                    remaining[0]--;
                     yield true;
                 }
+                case "getTimestamp" -> Timestamp.from(MOMENT);
                 case "getBytes" -> {
                     int column = (Integer) args[0];
                     if (sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)) {
@@ -488,6 +664,9 @@ class DevOnlyExecTaskStoreTest {
                     }
                     if (sql.equals(DevOnlyExecSql.SELECT_ATTEMPT_STATE)) {
                         yield script.payloadSha;
+                    }
+                    if (sql.equals(DevOnlyExecSql.SELECT_RUNNING)) {
+                        yield column == 1 ? script.runningTaskId : script.runningAttemptId;
                     }
                     yield script.pendingRef;
                 }
@@ -523,6 +702,12 @@ class DevOnlyExecTaskStoreTest {
                 default -> throw new UnsupportedOperationException("column " + column);
             };
         }
+        if (sql.equals(DevOnlyExecSql.SELECT_RUNNING)) {
+            return switch (column) {
+                case 2, 5 -> "old-worker";
+                default -> throw new UnsupportedOperationException("column " + column);
+            };
+        }
         return script.storedType;
     }
 
@@ -553,6 +738,12 @@ class DevOnlyExecTaskStoreTest {
         private int attemptCompleteCount = 1;
         private SQLException attemptInsertFailure;
         private SQLException commitFailure;
+        private SQLException queryFailure;
+        private SQLException rollbackFailure;
+        private SQLException updateFailure;
+        private int runningRows;
+        private byte[] runningTaskId;
+        private byte[] runningAttemptId;
         private byte[] storedTaskId;
         private String storedType;
         private byte[] storedRef;

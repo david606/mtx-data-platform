@@ -35,6 +35,12 @@ public class WorkerTaskExecutionProperties {
 
     private Duration idleInterval;
 
+    private Duration connectionTimeout = Duration.ofSeconds(5);
+
+    private Duration statementTimeout = Duration.ofSeconds(30);
+
+    private Duration socketTimeout = Duration.ofSeconds(30);
+
     public void requireReady() {
         if (!enabled) {
             throw new IllegalStateException("任务执行未开启");
@@ -55,6 +61,35 @@ public class WorkerTaskExecutionProperties {
         }
         if (idleInterval == null || idleInterval.isZero() || idleInterval.isNegative()) {
             throw new IllegalStateException("空闲等待必须大于 0");
+        }
+        requireMillis(connectionTimeout, "连接建立超时");
+        statementTimeoutSeconds();
+        requireMillis(socketTimeout, "Socket 超时");
+    }
+
+    /**
+     * Connector/J {@code setQueryTimeout} 只接受整数秒。不足 1 秒会被驱动当成不设超时。
+     */
+    public int statementTimeoutSeconds() {
+        requireMillis(statementTimeout, "语句超时");
+        long seconds = statementTimeout.getSeconds();
+        if (statementTimeout.getNano() != 0 || seconds < 1 || seconds > Integer.MAX_VALUE / 1000L) {
+            throw new IllegalStateException("语句超时必须是 1 到 2147483 之间的整数秒");
+        }
+        return (int) seconds;
+    }
+
+    private static void requireMillis(Duration value, String name) {
+        if (value == null || value.isZero() || value.isNegative()) {
+            throw new IllegalStateException(name + "必须为正数");
+        }
+        try {
+            long millis = value.toMillis();
+            if (value.getNano() % 1_000_000 != 0 || millis > Integer.MAX_VALUE) {
+                throw new IllegalStateException(name + "必须是不超过 2147483647 毫秒的整数毫秒");
+            }
+        } catch (ArithmeticException exception) {
+            throw new IllegalStateException(name + "必须是不超过 2147483647 毫秒的整数毫秒", exception);
         }
     }
 
@@ -138,6 +173,30 @@ public class WorkerTaskExecutionProperties {
         this.idleInterval = idleInterval;
     }
 
+    public Duration getConnectionTimeout() {
+        return connectionTimeout;
+    }
+
+    public void setConnectionTimeout(Duration connectionTimeout) {
+        this.connectionTimeout = connectionTimeout;
+    }
+
+    public Duration getStatementTimeout() {
+        return statementTimeout;
+    }
+
+    public void setStatementTimeout(Duration statementTimeout) {
+        this.statementTimeout = statementTimeout;
+    }
+
+    public Duration getSocketTimeout() {
+        return socketTimeout;
+    }
+
+    public void setSocketTimeout(Duration socketTimeout) {
+        this.socketTimeout = socketTimeout;
+    }
+
     @Override
     public String toString() {
         return "WorkerTaskExecutionProperties[enabled=" + enabled
@@ -149,6 +208,9 @@ public class WorkerTaskExecutionProperties {
                 + ", user=" + user
                 + ", payloadTable=" + payloadTable
                 + ", idleInterval=" + idleInterval
+                + ", connectionTimeout=" + connectionTimeout
+                + ", statementTimeout=" + statementTimeout
+                + ", socketTimeout=" + socketTimeout
                 + "]";
     }
 }
