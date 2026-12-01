@@ -10,8 +10,8 @@
 | --- | --- |
 | 已实现代码 | ODS 原文模型、MySQL 仓库、Doris 索引 Writer、可选 Kafka 摄取。重复消息的索引使用已保存行。默认关闭 |
 | 已通过自动化测试 | 见第 7 节。测试不连接 Company MySQL 或 Doris |
-| Company 环境已验证 | `192.168.1.50:9030` 与 `:8030` 可连接。未认证 `GET /` 返回 `HTTP/1.1 200 OK` |
-| 需要 DBA 授权 | 非 root 账号从 `192.168.1.85` 登录返回 `1045`。库、表、BE 和副本数都未读到。第 6 节 SQL 未执行 |
+| Company 环境已验证 | 2026-12-01 已创建并验收 V2 库表和专用账号。MySQL 服务器实际是 `8.0.4-rc-log`，不是 ADR-0005 的 8.0.46。Doris FE 实际是 `doris-4.0.7-rc02` |
+| 需要 DBA 授权 | V2 建库、建表和专用账号授权已经完成。业务库和业务账号没有修改。Kafka Topic 仍未创建 |
 | 尚未完成 | Company 实写、FE 版本读取、`SHOW DATABASES`、`SHOW BACKENDS`、物理库表、Offset 提交和后台持续消费 |
 
 既有 Pipeline、DEV_ONLY 和 Kafka 消费仍按原路径工作。ODS 不替换它们，也不提交 Offset，也不启动后台循环。
@@ -145,7 +145,7 @@ ODS 的 Doris 地址、库、账号和表使用 `mtx.rdp.ods.ingestion` 自己�
 
 ## 5. 建议 DDL
 
-以下语句未执行。字符集、排序规则、分桶数、副本数和动态分区都还没有在 Company 集群上验证，也不是 ADR-0005 已接受项。Doris 服务器版本以 ADR-0005 的 4.0.7 为草案依据，本轮没有从 FE 读到版本。不要在 `trade_flow`、`trade_warehouse`、`trade_analytics` 或 `mtx_rdp_dev_only` 中建这些对象。
+下面是本次在 Company 实际执行的结构。MySQL 服务器是 `8.0.4-rc-log`，检查约束没有保留。Doris 是 `4.0.7-rc02`，集群强制副本数为 1，实际分桶数是 3。动态分区没有启用。不要在 `trade_flow`、`trade_warehouse`、`trade_analytics` 或 `mtx_rdp_dev_only` 中建这些对象。
 
 Java 仓库的插入、查询和状态更新列，与下面 MySQL 列顺序一致：`ingestion_id`、`source_system`、`source_message_id`、`source_event_id`、`store_id`、`message_type`、`received_at`、`payload_format`、`payload_byte_length`、`payload_sha256`、`payload_body`、`ingestion_status`。主键和来源唯一键与重复判定一致。长度与模型上限一致。`DATETIME(3)` 对应毫秒比较。`LONGBLOB` 能装下 1 MiB，但列类型本身比 1 MiB 大；1 MiB 由模型和下面的检查共同限制。
 
@@ -172,7 +172,9 @@ CREATE TABLE IF NOT EXISTS mtx_rdp_ods.ods_raw_message (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 
-Doris Writer 输出的 JSON 字段与下表列名一致，不包含 `payload_body`。`raw_payload_reference` 只有 `ods-raw:` 加 68 字符身份这一种写法，所以草案长度是 76。分桶数和副本数保留占位符。动态分区没有写入，因为当前集群没有核验出适用的分区参数。
+上面的 `CHECK` 已随建表语句提交，但 `8.0.4-rc` 的 `SHOW CREATE TABLE` 没有保留它。
+
+Doris Writer 输出的 JSON 字段与下表列名一致，不包含 `payload_body`。`raw_payload_reference` 只有 `ods-raw:` 加 68 字符身份这一种写法，所以长度是 76。提交时写了 `replication_num=3`，服务器因 `force_olap_table_replication_num=1` 保存为 1 个副本。分桶数按 3 个存活 BE 写为 3。动态分区没有启用。
 
 ```sql
 CREATE DATABASE IF NOT EXISTS mtx_rdp;
@@ -192,15 +194,29 @@ CREATE TABLE IF NOT EXISTS mtx_rdp.ods_raw_message_index (
     ingestion_status VARCHAR(32) NOT NULL
 )
 DUPLICATE KEY(ingestion_id)
-DISTRIBUTED BY HASH(ingestion_id) BUCKETS <SHOW BACKENDS 后填写>
+DISTRIBUTED BY HASH(ingestion_id) BUCKETS 3
 PROPERTIES (
-    "replication_num" = "<SHOW BACKENDS 后填写>"
+    "replication_allocation" = "tag.location.default: 1"
 );
 ```
 
-## 6. 需要 DBA 执行的最小授权
+## 6. Company V2 初始化结果
 
-本轮没有修改账号权限。观察到的客户端地址是 `192.168.1.85`。账号不能是 root，密码由 DBA 保管。
+2026-12-01 在 `192.168.1.50` 完成 V2 资源初始化。管理连接只用于建库、授权和验收清理。Worker 账号不是 root。密码只写在模式 `600` 且被 Git 忽略的 `.env`，不写入本报告。没有修改 `trade_flow`、`trade_analytics`、`trade_warehouse`、`mtx_rdp_dev_only` 或现有业务账号。没有改 Doris 全局副本配置。测试行已经按主键删除，两张 V2 表的验收数据剩余 0 行。
+
+MySQL 服务器实际版本是 `8.0.4-rc-log`，主机名 `dp`。这不是 ADR-0005 的 8.0.46。`CREATE TABLE` 语句里的 `CHECK` 被服务器接受后没有保留，`SHOW CREATE TABLE` 中没有检查约束，`information_schema.CHECK_CONSTRAINTS` 也不存在。1 MiB 上限仍只由 Java 模型执行。
+
+已创建 `mtx_rdp_ods.ods_raw_message`。列顺序、类型、主键 `ingestion_id`、唯一键 `(source_system, source_message_id)`、字符集 `utf8mb4` 和排序规则 `utf8mb4_bin` 与仓库模型一致。`payload_body` 是 `LONGBLOB`，`received_at` 是 `DATETIME(3)`。
+
+专用账号 `mtx_rdp_ods`@`192.168.1.85` 只有该表的 `SELECT`、`INSERT`、`UPDATE`。用这个账号验证：UTF-8 正文回读一致，状态从 `BODY_STORED` 更新为 `INDEX_FAILED`，重复来源键返回 `1062`，事务回滚后行不存在，创建数据库被拒绝，错误码 `1044`。
+
+Doris FE 实际版本是 `doris-4.0.7-rc02-35854e7e92a`。三个 BE 都存活：`192.168.1.50:8040`、`192.168.1.51:8040`、`192.168.1.52:8040`。集群配置 `force_olap_table_replication_num = 1`，所以表属性最终是 `tag.location.default: 1`，分区副本数是 1，分桶数是 3。没有启用动态分区。建表语句中的 `replication_num=3` 没有被保留，也没有改全局配置去强行提高副本数。
+
+已创建 `mtx_rdp.ods_raw_message_index`。12 个字段和长度与 Writer JSON 一致，没有 `payload_body`。`raw_payload_reference` 是 `VARCHAR(76)`。
+
+专用账号 `mtx_rdp_ods_index`@`192.168.1.85` 对这张表有 `LOAD_PRIV`。Doris 同时显示该用户对 `internal.information_schema` 和 `internal.mysql` 有默认 `Select_priv`，没有业务库权限。Stream Load 返回 HTTP 200、`Status=Success`、加载 1 行、过滤 0 行。FE 重定向到 `192.168.1.52:8040`。原先 Company 允许名单只有前两台 BE，这次已把第三台写入两个应用的 `application-company.yml`。管理账号按 `ingestion_id` 查到同一行，随后删除。
+
+ODS 开关仍是 `false`。Kafka Topic、消费组和端到端单次消息验收还没有做。`.env` 中的 ODS 变量不会被 `start-company.sh` 读取。
 
 只读核验账号需要能执行 `SHOW DATABASES` 和 `SHOW BACKENDS`。Doris 的 `SHOW BACKENDS` 需要 `ADMIN_PRIV`，因此核验账号与写入账号分开：
 
