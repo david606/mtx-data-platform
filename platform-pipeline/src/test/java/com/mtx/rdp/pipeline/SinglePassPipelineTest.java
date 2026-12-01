@@ -92,6 +92,16 @@ class SinglePassPipelineTest {
     }
 
     @Test
+    void qualityIndeterminateDoesNotCallWriter() {
+        Stages stages = new Stages();
+        stages.qualityMode = Mode.INDETERMINATE;
+        PipelineExecutionResult result = stages.pipeline().execute(input("order=1"));
+        assertEquals(PipelineOutcome.QUALITY_INDETERMINATE, result.outcome());
+        assertEquals("质量无法判断", result.detail());
+        assertEquals(List.of("connector", "transform", "quality"), stages.order(result.executionId()));
+    }
+
+    @Test
     void writerFailureReturnsWriterFailed() {
         Stages stages = new Stages();
         stages.writerMode = Mode.FAIL;
@@ -234,6 +244,7 @@ class SinglePassPipelineTest {
         PASS,
         FAIL,
         REJECT,
+        INDETERMINATE,
         THROW,
         NULL
     }
@@ -330,6 +341,9 @@ class SinglePassPipelineTest {
             }
             if (qualityMode == Mode.REJECT) {
                 return QualityResult.rejected("结构缺少字段");
+            }
+            if (qualityMode == Mode.INDETERMINATE) {
+                return QualityResult.indeterminate("质量无法判断");
             }
             return QualityResult.passed(transformed);
         }

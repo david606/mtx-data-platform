@@ -122,6 +122,9 @@ public final class SinglePassPipeline implements PipelineRun {
         if (checked instanceof QualityResult.Failed failed) {
             return Step.stop(failure(context, PipelineOutcome.QUALITY_FAILED, failed.detail()));
         }
+        if (checked instanceof QualityResult.Indeterminate indeterminate) {
+            return Step.stop(failure(context, PipelineOutcome.QUALITY_INDETERMINATE, indeterminate.detail()));
+        }
         return Step.ready(((QualityResult.Passed) checked).payload());
     }
 

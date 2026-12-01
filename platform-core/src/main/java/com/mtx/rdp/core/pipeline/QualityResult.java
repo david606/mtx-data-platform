@@ -2,9 +2,10 @@ package com.mtx.rdp.core.pipeline;
 
 /**
  * Quality 的阶段结果。
- * 拒绝和检查异常是两种结果，都不表示已经写入。
+ * 拒绝、检查异常和无法判断是三种非通过结果，都不表示已经写入。
  */
-public sealed interface QualityResult permits QualityResult.Passed, QualityResult.Rejected, QualityResult.Failed {
+public sealed interface QualityResult
+        permits QualityResult.Passed, QualityResult.Rejected, QualityResult.Failed, QualityResult.Indeterminate {
 
     static QualityResult passed(TransformedPayload payload) {
         return new Passed(payload);
@@ -16,6 +17,10 @@ public sealed interface QualityResult permits QualityResult.Passed, QualityResul
 
     static QualityResult failed(String detail) {
         return new Failed(detail);
+    }
+
+    static QualityResult indeterminate(String detail) {
+        return new Indeterminate(detail);
     }
 
     record Passed(TransformedPayload payload) implements QualityResult {
@@ -41,6 +46,18 @@ public sealed interface QualityResult permits QualityResult.Passed, QualityResul
         public Failed {
             if (detail == null || detail.isBlank()) {
                 throw new IllegalArgumentException("质量异常说明不能为空");
+            }
+        }
+    }
+
+    /**
+     * 检查不能得出通过或拒绝。调用方不得把它当成通过。
+     */
+    record Indeterminate(String detail) implements QualityResult {
+
+        public Indeterminate {
+            if (detail == null || detail.isBlank()) {
+                throw new IllegalArgumentException("质量无法判断的说明不能为空");
             }
         }
     }

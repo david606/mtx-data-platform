@@ -8,6 +8,8 @@ public enum PipelineOutcome {
 
     INPUT_REJECTED,
 
+    CONTRACT_VERSION_UNRESOLVED,
+
     CONNECTOR_FAILED,
 
     TRANSFORM_FAILED,
@@ -15,6 +17,8 @@ public enum PipelineOutcome {
     QUALITY_REJECTED,
 
     QUALITY_FAILED,
+
+    QUALITY_INDETERMINATE,
 
     WRITER_FAILED,
 
