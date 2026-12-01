@@ -9,6 +9,10 @@ out/
 .vscode/
 *.log
 *.tmp
+*.swp
+*.swo
+*.swn
+*~
 .DS_Store
 
 # Secrets and local environment
