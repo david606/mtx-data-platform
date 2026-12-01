@@ -1,0 +1,186 @@
+package com.mtx.rdp.worker.ods;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mtx.rdp.core.ods.OdsIngestionStatus;
+import com.mtx.rdp.core.ods.OdsRawMessage;
+import com.mtx.rdp.core.ods.OdsRawReadResult;
+import com.mtx.rdp.core.ods.OdsRawRepository;
+import com.mtx.rdp.core.ods.OdsRawSaveResult;
+import com.mtx.rdp.core.ods.OdsStatusResult;
+import com.mtx.rdp.core.ods.OdsStoredRaw;
+import com.mtx.rdp.messaging.kafka.NonCommittingKafkaPoller;
+import com.mtx.rdp.worker.doris.DorisHttpDouble;
+import com.mtx.rdp.writer.doris.DorisOdsIndexWriter;
+import com.mtx.rdp.writer.doris.DorisWriteOutcome;
+import com.mtx.rdp.writer.doris.DorisWriterSettings;
+import com.mtx.rdp.writer.ods.OdsIngestion;
+import com.mtx.rdp.writer.ods.OdsIngestionResult;
+
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+class OdsKafkaIngestionTest {
+
+    @Test
+    void redeliveryWithoutCommitKeepsOneBodyAndOneIndexRequest() throws Exception {
+        byte[] payload = "甲\n\"é".getBytes(StandardCharsets.UTF_8);
+        byte[] record = envelope(payload);
+        AtomicInteger commits = new AtomicInteger();
+        AtomicInteger polls = new AtomicInteger();
+        MemoryRepository repository = new MemoryRepository();
+        try (DorisHttpDouble fe = DorisHttpDouble.respond(200,
+                "{\"Status\":\"Success\",\"NumberLoadedRows\":1,\"NumberFilteredRows\":0}");
+                DorisOdsIndexWriter writer = DorisOdsIndexWriter.open(settings(fe.port()))) {
+            OdsIngestion ingestion = new OdsIngestion(repository, writer::write);
+            try (OdsKafkaIngestion kafka = new OdsKafkaIngestion(
+                    new NonCommittingKafkaPoller(consumer(commits, polls, record), "ods.raw"),
+                    ingestion, Duration.ofMillis(200))) {
+                OdsIngestionResult first = kafka.pollOnce().get(0);
+                OdsIngestionResult second = kafka.pollOnce().get(0);
+                OdsStoredRaw stored = assertInstanceOf(
+                        OdsRawReadResult.Found.class, ingestion.association(first.ingestionId())).stored();
+
+                assertEquals(OdsIngestionResult.Kind.INDEXED, first.kind());
+                assertEquals(OdsIngestionResult.Kind.ALREADY_INDEXED, second.kind());
+                assertFalse(second.dorisCalled());
+                assertEquals(0, commits.get());
+                assertEquals(1, fe.requests());
+                assertFalse(fe.body().contains("甲"));
+                assertEquals(payload.length, stored.payloadByteLength());
+                assertEquals(new String(payload, StandardCharsets.UTF_8), new String(stored.payload(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    @Test
+    void invalidMessageDoesNotPersist() {
+        MemoryRepository repository = new MemoryRepository();
+        AtomicInteger commits = new AtomicInteger();
+        OdsIngestion ingestion = new OdsIngestion(repository, record -> {
+            throw new IllegalStateException("不应该发布");
+        });
+        try (OdsKafkaIngestion kafka = new OdsKafkaIngestion(
+                new NonCommittingKafkaPoller(consumer(commits, new AtomicInteger(), "hello".getBytes(StandardCharsets.UTF_8)), "ods.raw"),
+                ingestion, Duration.ofMillis(200))) {
+            OdsIngestionResult result = kafka.pollOnce().get(0);
+            assertEquals(OdsIngestionResult.Kind.REJECTED, result.kind());
+            assertEquals(0, commits.get());
+            assertEquals(0, repository.rows);
+        }
+    }
+
+    @Test
+    void disabledIngestionDoesNotOpenAndIncompleteConfigurationFails() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(OdsIngestionConfiguration.class)
+                .run(context -> assertFalse(context.containsBean("odsKafkaIngestion")));
+        new ApplicationContextRunner()
+                .withUserConfiguration(OdsIngestionConfiguration.class)
+                .withPropertyValues("mtx.rdp.ods.ingestion.enabled=true")
+                .run(context -> assertTrue(context.getStartupFailure().getMessage().contains("ODS 摄取配置不完整")));
+    }
+
+    private static DorisWriterSettings settings(int port) {
+        return new DorisWriterSettings(
+                "127.0.0.1", port, "mtx_rdp", "ods_raw_message_index", "ods_writer", "assembly-secret",
+                DorisWriterSettings.parseBackends("127.0.0.1:8040"), Duration.ofSeconds(2), 10);
+    }
+
+    private static byte[] envelope(byte[] payload) {
+        String text = new String(payload, StandardCharsets.UTF_8)
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n");
+        String json = "{\"sourceSystem\":\"pos\",\"sourceMessageId\":\"msg-1\",\"sourceEventId\":\"evt-1\","
+                + "\"storeId\":\"store-1\",\"messageType\":\"order.created\","
+                + "\"receivedAt\":\"2026-12-01T02:03:04.005Z\",\"payloadFormat\":\"utf-8\",\"payloadText\":\""
+                + text + "\"}";
+        return json.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Consumer<byte[], byte[]> consumer(AtomicInteger commits, AtomicInteger polls, byte[] value) {
+        return (Consumer<byte[], byte[]>) Proxy.newProxyInstance(
+                Consumer.class.getClassLoader(), new Class<?>[] {Consumer.class}, (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == Object.class) {
+                        return System.identityHashCode(proxy);
+                    }
+                    return switch (method.getName()) {
+                        case "subscribe", "close", "assign", "wakeup" -> null;
+                        case "commitSync", "commitAsync" -> {
+                            commits.incrementAndGet();
+                            yield null;
+                        }
+                        case "poll" -> {
+                            if (polls.getAndIncrement() >= 2) {
+                                yield ConsumerRecords.empty();
+                            }
+                            TopicPartition partition = new TopicPartition("ods.raw", 0);
+                            ConsumerRecord<byte[], byte[]> record = new ConsumerRecord<>("ods.raw", 0, polls.get(), new byte[0], value);
+                            yield new ConsumerRecords<>(Map.of(partition, List.of(record)));
+                        }
+                        default -> null;
+                    };
+                });
+    }
+
+    private static final class MemoryRepository implements OdsRawRepository {
+
+        private OdsStoredRaw stored;
+
+        private int rows;
+
+        @Override
+        public OdsRawSaveResult insert(OdsRawMessage message) {
+            if (stored == null) {
+                rows++;
+                stored = copy(message, OdsIngestionStatus.BODY_STORED);
+                return new OdsRawSaveResult.Inserted(stored);
+            }
+            return new OdsRawSaveResult.Existing(stored);
+        }
+
+        @Override
+        public OdsStatusResult updateStatus(String ingestionId, OdsIngestionStatus expected, OdsIngestionStatus next) {
+            stored = copyStatus(next);
+            return new OdsStatusResult.Updated(next);
+        }
+
+        @Override
+        public OdsRawReadResult findByIngestionId(String ingestionId) {
+            return new OdsRawReadResult.Found(stored);
+        }
+
+        private OdsStoredRaw copyStatus(OdsIngestionStatus status) {
+            return new OdsStoredRaw(
+                    stored.ingestionId(), stored.sourceSystem(), stored.sourceMessageId(), stored.sourceEventId(),
+                    stored.storeId(), stored.messageType(), stored.receivedAt(), stored.payloadFormat(),
+                    stored.payloadByteLength(), stored.payloadSha256(), stored.payload(), stored.rawPayloadReference(), status);
+        }
+
+        private static OdsStoredRaw copy(OdsRawMessage message, OdsIngestionStatus status) {
+            byte[] payload = message.payload();
+            return new OdsStoredRaw(
+                    message.ingestionId(), message.sourceSystem(), message.sourceMessageId(), message.sourceEventId(),
+                    message.storeId(), message.messageType(), message.receivedAt(), message.payloadFormat(),
+                    payload.length, message.payloadSha256(), payload, message.rawPayloadReference(), status);
+        }
+    }
+}

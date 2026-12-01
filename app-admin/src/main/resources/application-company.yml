@@ -44,3 +44,16 @@ mtx:
         password: ${MTX_RDP_DORIS_WRITER_PASSWORD:}
         request-timeout: 30s
         max-batch-rows: 500
+    ods:
+      ingestion:
+        enabled: false
+        mysql-host: 192.168.1.50
+        mysql-port: 3306
+        mysql-database: ${MTX_RDP_ODS_MYSQL_DATABASE:}
+        mysql-table: ods_raw_message
+        mysql-user: ${MTX_RDP_ODS_MYSQL_USER:}
+        mysql-password: ${MTX_RDP_ODS_MYSQL_PASSWORD:}
+        index-table: ${MTX_RDP_ODS_DORIS_INDEX_TABLE:}
+        bootstrap-servers: 192.168.1.51:9092
+        topic: ${MTX_RDP_ODS_KAFKA_TOPIC:}
+        group-id: ${MTX_RDP_ODS_KAFKA_GROUP:}

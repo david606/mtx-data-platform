@@ -13,7 +13,7 @@
 
     <artifactId>platform-writer</artifactId>
     <name>platform-writer</name>
-    <description>Writer boundary. Includes an in-memory writer and a Doris HTTP Stream Load writer. No Doris JDBC client and no platform metadata persistence.</description>
+    <description>Writer boundary. Includes an in-memory writer, a Doris HTTP Stream Load writer, and the ODS raw-body repository. No Doris JDBC client. Raw payload body is not written to Doris.</description>
 
     <dependencies>
         <dependency>
