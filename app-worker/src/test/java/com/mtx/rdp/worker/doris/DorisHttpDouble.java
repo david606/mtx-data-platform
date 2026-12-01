@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * 本机 Stream Load 端点。只用于验收和 Pipeline 装配测试，不连接 Company Doris。
  */
-final class DorisHttpDouble implements AutoCloseable {
+public final class DorisHttpDouble implements AutoCloseable {
 
     private final ServerSocket server;
 
@@ -31,19 +31,19 @@ final class DorisHttpDouble implements AutoCloseable {
         thread.start();
     }
 
-    static DorisHttpDouble respond(int status, String body) throws IOException {
+    public static DorisHttpDouble respond(int status, String body) throws IOException {
         return new DorisHttpDouble(status, body);
     }
 
-    int port() {
+    public int port() {
         return server.getLocalPort();
     }
 
-    int requests() {
+    public int requests() {
         return requests.get();
     }
 
-    String body() {
+    public String body() {
         return body.get();
     }
 

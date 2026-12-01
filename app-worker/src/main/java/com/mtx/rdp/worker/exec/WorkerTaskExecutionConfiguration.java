@@ -1,11 +1,12 @@
 package com.mtx.rdp.worker.exec;
 
 import com.mtx.rdp.connector.memory.InMemoryMessageConnector;
+import com.mtx.rdp.core.pipeline.WriterStage;
 import com.mtx.rdp.pipeline.SinglePassPipeline;
 import com.mtx.rdp.quality.structure.RequiredStructureCheck;
 import com.mtx.rdp.transform.structure.Utf8StructureTransform;
+import com.mtx.rdp.worker.doris.DorisWriterConfiguration;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
-import com.mtx.rdp.writer.memory.InMemoryRecordWriter;
 import com.mtx.rdp.writer.payload.MysqlRawPayloadStore;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -17,24 +18,27 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 
 /**
  * 按配置装配已有的 DEV_ONLY 执行组件。
  * <pre>
  * 1. 只有 mtx.rdp.exec.enabled=true 才打开连接。手动验收开关不参与。
  * 2. 装配失败时关闭已经打开的连接，不启动执行线程。
- * 3. Pipeline 是内存四阶段，不是 Doris 写入，也不是 Kafka 消费。
+ * 3. Pipeline 仍是连接、转换、质量和写入四阶段。Writer 使用容器里唯一的 WriterStage。
  * 4. 预期长度和 SHA-256 来自探针行的同一次读取，不另要摘要 Bean。
  * </pre>
  */
 @Configuration
 @EnableConfigurationProperties(WorkerTaskExecutionProperties.class)
+@Import(DorisWriterConfiguration.class)
 public class WorkerTaskExecutionConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "mtx.rdp.exec", name = "enabled", havingValue = "true")
     public WorkerTaskExecution workerTaskExecution(
             WorkerTaskExecutionProperties properties,
+            WriterStage writer,
             ObjectProvider<ConnectionOpener> openers) {
         properties.requireReady();
         ConnectionOpener opener = openers.getIfAvailable(
@@ -54,7 +58,7 @@ public class WorkerTaskExecutionConfiguration {
             DevOnlyExecWorker worker = new DevOnlyExecWorker(
                     tasks,
                     payloads,
-                    memoryPipeline(),
+                    pipeline(writer),
                     WorkerTaskExecution.SOURCE_NAME,
                     Clock.systemUTC());
             return new WorkerTaskExecution(worker, properties, tasks::discardConnection);
@@ -107,11 +111,14 @@ public class WorkerTaskExecutionConfiguration {
         return message.replace(password, "***");
     }
 
-    private static SinglePassPipeline memoryPipeline() {
+    private static SinglePassPipeline pipeline(WriterStage writer) {
+        if (writer == null) {
+            throw new IllegalStateException("Pipeline Writer 未装配");
+        }
         return new SinglePassPipeline(
                 new InMemoryMessageConnector(),
                 new Utf8StructureTransform(),
                 new RequiredStructureCheck(),
-                new InMemoryRecordWriter());
+                writer);
     }
 }

@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mtx.rdp.common.PlatformConfigurationException;
+import com.mtx.rdp.core.pipeline.WriterStage;
 import com.mtx.rdp.worker.exec.WorkerTaskExecution;
 import com.mtx.rdp.writer.doris.DorisStructuredRecordWriter;
+import com.mtx.rdp.writer.memory.InMemoryRecordWriter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.ObjectProvider;
@@ -50,6 +52,9 @@ class WorkerApplicationTest {
     @Autowired
     private ObjectProvider<DorisStructuredRecordWriter> dorisWriters;
 
+    @Autowired
+    private ObjectProvider<WriterStage> pipelineWriters;
+
     @Test
     void startsWorkerApplication() {
         assertEquals(WorkerApplication.APPLICATION_NAME, environment.getProperty("spring.application.name"));
@@ -65,6 +70,7 @@ class WorkerApplicationTest {
         assertTrue(taskExecutions.stream().findAny().isEmpty());
         assertEquals("false", environment.getProperty("mtx.rdp.doris.writer.enabled"));
         assertTrue(dorisWriters.stream().findAny().isEmpty());
+        assertInstanceOf(InMemoryRecordWriter.class, pipelineWriters.getIfAvailable());
     }
 
     @Test
