@@ -3,6 +3,7 @@ package com.mtx.rdp.pipeline;
 import com.mtx.rdp.core.contract.ContractSnapshot;
 import com.mtx.rdp.core.contract.ContractSnapshotReader;
 import com.mtx.rdp.core.contract.ContractVersionUniqueness;
+import com.mtx.rdp.core.contract.ExternalContractVersion;
 import com.mtx.rdp.core.contract.ContractVersionUniquenessQuery;
 import com.mtx.rdp.core.contract.ContractVersionUniquenessResult;
 import com.mtx.rdp.core.contract.InternalContractVersionId;
@@ -17,12 +18,13 @@ import com.mtx.rdp.core.pipeline.TransformResult;
 import com.mtx.rdp.core.pipeline.TransformedPayload;
 import com.mtx.rdp.core.pipeline.WriteResult;
 import com.mtx.rdp.core.pipeline.WriterStage;
+
 import java.util.List;
 
 /**
  * 固定契约快照后的单次内存编排。
  * <pre>
- * 1. 每次调用只读取一次快照，再用现有唯一性规则解析外部契约版本。
+ * 1. 每次调用只读取一次快照。报文外部版本单独传入，不从快照字段推导。
  * 2. 唯一解析后按转换、质量、内存写入的顺序各执行一次。
  * 3. 未解析、转换失败、质量未通过或写入失败都停止，不把异常写成成功。
  * 4. 不连接数据库、Kafka 或 Doris，也不重试。
@@ -46,49 +48,61 @@ public final class ContractMemoryPass {
     }
 
     /**
-     * 处理一条内存请求。快照在本次调用开始时固定，后续阶段只使用这次副本。
+     * 处理一条内存请求。
+     * 快照在本次调用开始时固定，报文外部版本使用调用方传入的值。
      */
-    public ContractMemoryResult execute(ContractSnapshotReader snapshotReader, byte[] rawPayload, String sourceName) {
+    public ContractMemoryResult execute(
+        ContractSnapshotReader snapshotReader,
+        ExternalContractVersion messageExternalVersion,
+        byte[] rawPayload,
+        String sourceName) {
+
         if (snapshotReader == null) {
             throw new IllegalArgumentException("契约快照读取不能为空");
         }
-        if (!acceptable(rawPayload, sourceName)) {
-            return new ContractMemoryResult(PipelineOutcome.INPUT_REJECTED, "输入缺少原始报文或来源", null, null, null);
+        if (messageExternalVersion == null || !acceptable(rawPayload, sourceName)) {
+            return new ContractMemoryResult(
+                PipelineOutcome.INPUT_REJECTED, "输入缺少原始报文、来源或报文外部版本", null, null, null);
         }
         ContractSnapshot snapshot = snapshotReader.read();
         if (snapshot == null) {
             throw new IllegalArgumentException("已固定的契约快照不能为空");
         }
+
         ContractSnapshot fixed = new ContractSnapshot(
-                snapshot.snapshotId(),
-                snapshot.contractFamilyId(),
-                snapshot.externalVersion(),
-                List.copyOf(snapshot.entries()));
+            snapshot.snapshotId(),
+            snapshot.contractFamilyId(),
+            List.copyOf(snapshot.entries()));
+
         PipelineExecutionContext context = PipelineExecutionContext.create();
         ContractVersionUniquenessResult resolved = ContractVersionUniqueness.resolve(new ContractVersionUniquenessQuery(
-                fixed.snapshotId(),
-                fixed.externalVersion(),
-                InternalContractVersionId.absent(),
-                fixed.contractFamilyId(),
-                fixed.entries()));
+            fixed.snapshotId(),
+            messageExternalVersion,
+            InternalContractVersionId.absent(),
+            fixed.contractFamilyId(),
+            fixed.entries()));
+
         if (!(resolved instanceof ContractVersionUniquenessResult.Resolved unique)) {
             return new ContractMemoryResult(
-                    PipelineOutcome.CONTRACT_VERSION_UNRESOLVED,
-                    ContractVersionUniquenessResult.CONTRACT_VERSION_UNRESOLVED,
-                    context.executionId(),
-                    fixed.snapshotId(),
-                    null);
+                PipelineOutcome.CONTRACT_VERSION_UNRESOLVED,
+                ContractVersionUniquenessResult.CONTRACT_VERSION_UNRESOLVED,
+                context.executionId(),
+                fixed.snapshotId(),
+                null);
         }
+
         IngestedPayload ingested = new IngestedPayload(rawPayload, sourceName);
         TransformResult transformed = transform(context, new ContractTransformInput(
-                fixed.snapshotId(), unique.contractVersionId(), ingested));
+            fixed.snapshotId(), unique.contractVersionId(), ingested));
         if (!(transformed instanceof TransformResult.Accepted accepted)) {
             return failed(context, fixed, unique.contractVersionId(), PipelineOutcome.TRANSFORM_FAILED, transformed);
         }
+
         QualityResult checked = check(context, accepted.payload());
         if (!(checked instanceof QualityResult.Passed passed)) {
             return qualityFailure(context, fixed, unique.contractVersionId(), checked);
         }
+
         return write(context, fixed, unique.contractVersionId(), passed.payload());
     }
 
@@ -117,10 +131,10 @@ public final class ContractMemoryPass {
     }
 
     private ContractMemoryResult write(
-            PipelineExecutionContext context,
-            ContractSnapshot snapshot,
-            String contractVersionId,
-            TransformedPayload accepted) {
+        PipelineExecutionContext context,
+        ContractSnapshot snapshot,
+        String contractVersionId,
+        TransformedPayload accepted) {
         WriteResult written;
         try {
             written = writer.write(context, accepted);
@@ -134,19 +148,19 @@ public final class ContractMemoryPass {
             return stage(context, snapshot, contractVersionId, PipelineOutcome.WRITER_FAILED, failed.detail());
         }
         return stage(
-                context,
-                snapshot,
-                contractVersionId,
-                PipelineOutcome.SUCCEEDED,
-                ((WriteResult.Accepted) written).receipt());
+            context,
+            snapshot,
+            contractVersionId,
+            PipelineOutcome.SUCCEEDED,
+            ((WriteResult.Accepted) written).receipt());
     }
 
     private static ContractMemoryResult failed(
-            PipelineExecutionContext context,
-            ContractSnapshot snapshot,
-            String contractVersionId,
-            PipelineOutcome outcome,
-            TransformResult transformed) {
+        PipelineExecutionContext context,
+        ContractSnapshot snapshot,
+        String contractVersionId,
+        PipelineOutcome outcome,
+        TransformResult transformed) {
         String detail = "转换结果为空";
         if (transformed instanceof TransformResult.Failed failed) {
             detail = failed.detail();
@@ -155,16 +169,16 @@ public final class ContractMemoryPass {
     }
 
     private static ContractMemoryResult qualityFailure(
-            PipelineExecutionContext context,
-            ContractSnapshot snapshot,
-            String contractVersionId,
-            QualityResult checked) {
+        PipelineExecutionContext context,
+        ContractSnapshot snapshot,
+        String contractVersionId,
+        QualityResult checked) {
         if (checked instanceof QualityResult.Rejected rejected) {
             return stage(context, snapshot, contractVersionId, PipelineOutcome.QUALITY_REJECTED, rejected.detail());
         }
         if (checked instanceof QualityResult.Indeterminate indeterminate) {
             return stage(
-                    context, snapshot, contractVersionId, PipelineOutcome.QUALITY_INDETERMINATE, indeterminate.detail());
+                context, snapshot, contractVersionId, PipelineOutcome.QUALITY_INDETERMINATE, indeterminate.detail());
         }
         String detail = "质量结果为空";
         if (checked instanceof QualityResult.Failed failed) {
@@ -174,13 +188,13 @@ public final class ContractMemoryPass {
     }
 
     private static ContractMemoryResult stage(
-            PipelineExecutionContext context,
-            ContractSnapshot snapshot,
-            String contractVersionId,
-            PipelineOutcome outcome,
-            String detail) {
+        PipelineExecutionContext context,
+        ContractSnapshot snapshot,
+        String contractVersionId,
+        PipelineOutcome outcome,
+        String detail) {
         return new ContractMemoryResult(
-                outcome, detail, context.executionId(), snapshot.snapshotId(), contractVersionId);
+            outcome, detail, context.executionId(), snapshot.snapshotId(), contractVersionId);
     }
 
     private static boolean acceptable(byte[] rawPayload, String sourceName) {

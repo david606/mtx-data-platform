@@ -26,7 +26,10 @@ class ContractMemoryAssemblyTest {
                 new Utf8ContractTransform(), new RequiredStructureCheck(), writer);
         byte[] raw = "order=1".getBytes(StandardCharsets.UTF_8);
         ContractMemoryResult result = pass.execute(
-                () -> snapshot("snapshot-1", "cv-1"), raw, "store-a");
+                () -> snapshot("snapshot-1", "cv-1"),
+                ExternalContractVersion.declared("1.0"),
+                raw,
+                "store-a");
 
         assertEquals(PipelineOutcome.SUCCEEDED, result.outcome());
         assertEquals("cv-1", result.contractVersionId());
@@ -44,6 +47,7 @@ class ContractMemoryAssemblyTest {
                 new Utf8ContractTransform(), new RequiredStructureCheck(), writer);
         ContractMemoryResult result = pass.execute(
                 () -> snapshot("snapshot-1", "cv-1"),
+                ExternalContractVersion.declared("1.0"),
                 "hello".getBytes(StandardCharsets.UTF_8),
                 "store-a");
 
@@ -54,7 +58,7 @@ class ContractMemoryAssemblyTest {
     private static ContractSnapshot snapshot(String snapshotId, String contractVersionId) {
         ContractFamilyId family = ContractFamilyId.of("family-a");
         ExternalContractVersion version = ExternalContractVersion.declared("1.0");
-        return new ContractSnapshot(snapshotId, family, version, List.of(
+        return new ContractSnapshot(snapshotId, family, List.of(
                 new SnapshotContractVersionEntry(snapshotId, contractVersionId, family, version)));
     }
 }

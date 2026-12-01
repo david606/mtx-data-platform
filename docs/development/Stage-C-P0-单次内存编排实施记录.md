@@ -8,8 +8,8 @@
 
 本轮只验证一条内存函数可以按固定顺序协作：
 
-1. 读取并固定本次契约快照。
-2. 用现有 `ContractVersionUniqueness.resolve` 解析外部契约版本。
+1. 读取并固定本次契约快照。快照只提供 `snapshotId`、查找家族和候选条目。
+2. 用调用方单独传入的报文外部版本，调用现有 `ContractVersionUniqueness.resolve`。不从快照推导报文版本。
 3. 唯一匹配后调用 Transform。
 4. 调用 Quality。
 5. Quality 通过后调用内存 Writer。
@@ -22,9 +22,9 @@
 | --- | --- |
 | `platform-core` | 复用契约唯一性解析。新增一次快照 `ContractSnapshot`、只读一次的 `ContractSnapshotReader`，以及带已解析内部版本的 `ContractTransform` |
 | `platform-pipeline` | `ContractMemoryPass` 执行单次编排。POM 仍只依赖 `platform-common` 和 `platform-core` |
-| `platform-transform` | `Utf8ContractTransform` 复用 `Utf8StructureTransform`。不补充四平台业务字段 |
+| `platform-transform` | `Utf8ContractTransform` 只调用现有 UTF-8 文本转换。它不解析平台字段，也不把内部契约版本写进文本 |
 | `platform-quality` | 继续使用 `RequiredStructureCheck`。无法判断由 `QualityResult.Indeterminate` 表示，现有结构检查不会主动产生它 |
-| `platform-writer` | 继续使用 `InMemoryRecordWriter`。回执只表示内存写入 |
+| `platform-writer` | 继续使用 `InMemoryRecordWriter`。回执只表示这次内存记录，不是 DWD 或其他真实存储 |
 | `app-worker` | 测试装配上述内存实现。没有改 `WorkerApplication` 或 DEV_ONLY 入口 |
 
 模块依赖没有变化。Pipeline 不依赖 Transform、Quality、Writer 的实现，由调用方传入三个阶段。
@@ -57,9 +57,9 @@ sequenceDiagram
     participant Transform as ContractTransform [新增]
     participant Quality as QualityStage [复用]
     participant Writer as WriterStage [复用]
-    Caller->>Pass: execute 一次
+    Caller->>Pass: 传入快照读取器和报文外部版本 [修改]
     Pass->>Snapshot: read 一次 [新增]
-    Pass->>Resolve: 使用本次快照副本和外部版本
+    Pass->>Resolve: 候选条目来自本次快照，外部版本来自报文 [修改]
     alt 零个或多个匹配
         Resolve-->>Pass: CONTRACT_VERSION_UNRESOLVED
     else 唯一内部契约版本
@@ -81,9 +81,9 @@ sequenceDiagram
 
 | 节点 | 状态 | 模块与职责 |
 | --- | --- | --- |
-| `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform` | 新增 | `platform-core`。固定快照和转换端口 |
+| `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform` | 修改 | `platform-core`。快照不再携带报文外部版本 |
 | `ContractVersionUniqueness.resolve` | 复用 | `platform-core`。零个或多个匹配都是 `CONTRACT_VERSION_UNRESOLVED` |
-| `ContractMemoryPass` | 新增 | `platform-pipeline`。单次顺序和失败停止 |
+| `ContractMemoryPass` | 修改 | `platform-pipeline`。解析使用独立的报文外部版本 |
 | `Utf8ContractTransform` | 新增 | `platform-transform`。只复用 UTF-8 文本转换 |
 | `RequiredStructureCheck`、`InMemoryRecordWriter` | 复用 | Quality 与内存 Writer |
 | `SinglePassPipeline` | 修改 | 收到 `QualityResult.Indeterminate` 时停止，不调用 Writer |
@@ -105,11 +105,22 @@ sequenceDiagram
 | `QUALITY_INDETERMINATE` | 质量无法判断 | Writer 不执行，不能当成通过 |
 | `WRITER_FAILED` | 内存写入失败或抛出异常 | 整体不是 `SUCCEEDED` |
 
-内部契约版本由调用方显式标记为未提供，只按家族和外部版本计数。编排不选择最新版本，也不在阶段之间更换快照。每次调用只处理一条报文，没有后台线程，也没有自动重试。
+内部契约版本由调用方显式标记为未提供。唯一性解析使用本次报文的 `ExternalContractVersion`，再与固定快照里的候选条目按家族比较。报文版本缺失时返回 `INPUT_REJECTED`，不读取快照，也不借用候选条目上的版本继续执行。快照读取抛出的异常保持原异常，不改写成 `CONTRACT_VERSION_UNRESOLVED`。编排不选择最新版本，也不在阶段之间更换快照。每次调用只处理一条报文，没有后台线程，也没有自动重试。
+
+`Utf8ContractTransform` 只判断报文是不是可解析的 UTF-8 文本。它不执行四个平台的业务字段映射。`InMemoryRecordWriter` 的回执不是 DWD 持久化。这条内存编排也不是 ODS 到 DWD 的真实处理链路。
+
+实际提交和本记录原先的文件范围并不相同：
+
+| 提交 | 实际变更 |
+| --- | --- |
+| `0e90f5c` | `PipelineOutcome`、`QualityResult`、`SinglePassPipeline`、`SinglePassPipelineTest`、`docs/README.md` |
+| `d4f685a` | `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform`、`ContractTransformInput`、`ContractMemoryPass`、`ContractMemoryResult`、对应测试、`Utf8ContractTransform` 和本记录 |
+
+本轮修正只调整快照模型、编排入口、测试和本记录。`0e90f5c` 里的无法判断处理仍然有效。
 
 ## 5. 测试覆盖
 
-`ContractMemoryPassTest` 覆盖成功、零匹配、多匹配、转换失败、质量失败、质量无法判断、写入失败和快照只读取一次。断言包含调用顺序和次数，以及 Writer 收到的报文内容。
+`ContractMemoryPassTest` 覆盖报文版本与候选版本一致、版本不匹配、零匹配、多匹配、报文版本缺失、快照读取异常、转换失败、质量失败、质量无法判断、写入失败和快照只读取一次。版本不匹配和多匹配都返回 `CONTRACT_VERSION_UNRESOLVED`，并且不调用后续阶段。断言包含调用顺序和次数，以及 Writer 收到的报文内容。
 
 `ContractMemoryAssemblyTest` 用 `Utf8ContractTransform`、`RequiredStructureCheck` 和 `InMemoryRecordWriter` 装配一次成功和一次结构拒绝。测试不启动 Spring，也不连接外部系统。
 

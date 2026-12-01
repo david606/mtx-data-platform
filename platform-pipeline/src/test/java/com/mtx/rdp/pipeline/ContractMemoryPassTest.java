@@ -3,6 +3,7 @@ package com.mtx.rdp.pipeline;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.mtx.rdp.core.contract.ContractFamilyId;
 import com.mtx.rdp.core.contract.ContractSnapshot;
@@ -30,11 +31,14 @@ class ContractMemoryPassTest {
 
     private static final ExternalContractVersion VERSION = ExternalContractVersion.declared("1.0");
 
+    private static final ExternalContractVersion OTHER_VERSION = ExternalContractVersion.declared("2.0");
+
     @Test
     void successRunsResolvedStagesOnceInOrder() {
         Stages stages = new Stages();
         byte[] raw = bytes("order=1");
-        ContractMemoryResult result = stages.pass().execute(stages.reader("snapshot-1", "cv-1"), raw, "store-a");
+        ContractMemoryResult result = stages.pass().execute(
+                stages.reader("snapshot-1", "cv-1"), VERSION, raw, "store-a");
 
         assertEquals(PipelineOutcome.SUCCEEDED, result.outcome());
         assertEquals("memory:" + result.executionId(), result.detail());
@@ -52,7 +56,8 @@ class ContractMemoryPassTest {
     @Test
     void zeroMatchesDoNotRunLaterStages() {
         Stages stages = new Stages();
-        ContractMemoryResult result = stages.pass().execute(stages.reader("snapshot-1"), bytes("order=1"), "store-a");
+        ContractMemoryResult result = stages.pass().execute(
+                stages.reader("snapshot-1"), VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.CONTRACT_VERSION_UNRESOLVED, result.outcome());
         assertEquals("CONTRACT_VERSION_UNRESOLVED", result.detail());
@@ -65,7 +70,7 @@ class ContractMemoryPassTest {
     void multipleMatchesDoNotChooseOne() {
         Stages stages = new Stages();
         ContractMemoryResult result = stages.pass().execute(
-                stages.reader("snapshot-1", "cv-old", "cv-new"), bytes("order=1"), "store-a");
+                stages.reader("snapshot-1", "cv-old", "cv-new"), VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.CONTRACT_VERSION_UNRESOLVED, result.outcome());
         assertNull(result.contractVersionId());
@@ -78,7 +83,7 @@ class ContractMemoryPassTest {
         Stages stages = new Stages();
         stages.transformFailure = "解析失败";
         ContractMemoryResult result = stages.pass().execute(
-                stages.reader("snapshot-1", "cv-1"), bytes("order=1"), "store-a");
+                stages.reader("snapshot-1", "cv-1"), VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.TRANSFORM_FAILED, result.outcome());
         assertEquals("解析失败", result.detail());
@@ -91,7 +96,7 @@ class ContractMemoryPassTest {
         Stages stages = new Stages();
         stages.qualityFailure = "质量失败";
         ContractMemoryResult result = stages.pass().execute(
-                stages.reader("snapshot-1", "cv-1"), bytes("order=1"), "store-a");
+                stages.reader("snapshot-1", "cv-1"), VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.QUALITY_FAILED, result.outcome());
         assertEquals("质量失败", result.detail());
@@ -103,7 +108,7 @@ class ContractMemoryPassTest {
         Stages stages = new Stages();
         stages.indeterminate = "无法判断";
         ContractMemoryResult result = stages.pass().execute(
-                stages.reader("snapshot-1", "cv-1"), bytes("order=1"), "store-a");
+                stages.reader("snapshot-1", "cv-1"), VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.QUALITY_INDETERMINATE, result.outcome());
         assertEquals("无法判断", result.detail());
@@ -115,7 +120,7 @@ class ContractMemoryPassTest {
         Stages stages = new Stages();
         stages.writerFailure = "写入失败";
         ContractMemoryResult result = stages.pass().execute(
-                stages.reader("snapshot-1", "cv-1"), bytes("order=1"), "store-a");
+                stages.reader("snapshot-1", "cv-1"), VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.WRITER_FAILED, result.outcome());
         assertEquals("写入失败", result.detail());
@@ -132,7 +137,7 @@ class ContractMemoryPassTest {
             String contractVersionId = stages.reads == 1 ? "cv-1" : "cv-2";
             return snapshot(snapshotId, contractVersionId);
         };
-        ContractMemoryResult result = stages.pass().execute(reader, bytes("order=1"), "store-a");
+        ContractMemoryResult result = stages.pass().execute(reader, VERSION, bytes("order=1"), "store-a");
 
         assertEquals(PipelineOutcome.SUCCEEDED, result.outcome());
         assertEquals(1, stages.reads);
@@ -142,12 +147,50 @@ class ContractMemoryPassTest {
         assertEquals("cv-1", stages.seenContractVersionId);
     }
 
+    @Test
+    void messageVersionMismatchDoesNotUseSnapshotEntryVersion() {
+        Stages stages = new Stages();
+        ContractMemoryResult result = stages.pass().execute(
+                stages.reader("snapshot-1", "cv-1"), OTHER_VERSION, bytes("order=1"), "store-a");
+
+        assertEquals(PipelineOutcome.CONTRACT_VERSION_UNRESOLVED, result.outcome());
+        assertNull(result.contractVersionId());
+        assertEquals(1, stages.reads);
+        assertEquals(List.of(), stages.order);
+    }
+
+    @Test
+    void missingMessageVersionDoesNotContinueWithSnapshotEntries() {
+        Stages stages = new Stages();
+        ContractMemoryResult result = stages.pass().execute(
+                stages.reader("snapshot-1", "cv-1"), null, bytes("order=1"), "store-a");
+
+        assertEquals(PipelineOutcome.INPUT_REJECTED, result.outcome());
+        assertNull(result.executionId());
+        assertEquals(0, stages.reads);
+        assertEquals(List.of(), stages.order);
+    }
+
+    @Test
+    void snapshotReadFailureIsNotUnresolved() {
+        Stages stages = new Stages();
+        ContractSnapshotReader reader = () -> {
+            throw new IllegalStateException("快照读取失败");
+        };
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> stages.pass().execute(
+                reader, VERSION, bytes("order=1"), "store-a"));
+
+        assertEquals("快照读取失败", exception.getMessage());
+        assertEquals(List.of(), stages.order);
+    }
+
     private static ContractSnapshot snapshot(String snapshotId, String... contractVersionIds) {
         List<SnapshotContractVersionEntry> entries = new ArrayList<>();
         for (String contractVersionId : contractVersionIds) {
             entries.add(new SnapshotContractVersionEntry(snapshotId, contractVersionId, FAMILY, VERSION));
         }
-        return new ContractSnapshot(snapshotId, FAMILY, VERSION, entries);
+        return new ContractSnapshot(snapshotId, FAMILY, entries);
     }
 
     private static byte[] bytes(String text) {
