@@ -1,6 +1,6 @@
 # ODS 第一阶段模型与持久化链路实施报告
 
-状态：一致性修复和自动化测试已完成。Company 环境仍未完成真实验收。下面的 DDL 是待授权草案，没有执行。没有实写。
+状态：一致性修复和自动化测试已完成。Company 库表和专用账号已经创建。2026-12-01 Worker 已用专用账号跑通一次 ODS `pollOnce`，MySQL 原文核验通过。Doris 专用账号还不能查询索引表，所以按 `ingestion_id` 的关联核验没有完成。下面的 DDL 已经在 Company 执行，不是待授权草案。
 
 本轮基线是 `714b88e91f1bd3dded080d31fa6a0c1630588387`。ADR-0005 仍只接受 MySQL 8.0.46 与 Doris 4.0.7 的服务器版本，不包含已批准物理表。本报告不把草案写成已批准模型，也不把原始正文写入 Doris。
 
@@ -11,8 +11,8 @@
 | 已实现代码 | ODS 原文模型、MySQL 仓库、Doris 索引 Writer、可选 Kafka 摄取。重复消息的索引使用已保存行。默认关闭 |
 | 已通过自动化测试 | 见第 7 节。测试不连接 Company MySQL 或 Doris |
 | Company 环境已验证 | 2026-12-01 已创建并验收 V2 库表和专用账号。MySQL 服务器实际是 `8.0.4-rc-log`，不是 ADR-0005 的 8.0.46。Doris FE 实际是 `doris-4.0.7-rc02` |
-| 需要 DBA 授权 | V2 建库、建表和专用账号授权已经完成。业务库和业务账号没有修改。Kafka Topic 仍未创建 |
-| 尚未完成 | Company 实写、FE 版本读取、`SHOW DATABASES`、`SHOW BACKENDS`、物理库表、Offset 提交和后台持续消费 |
+| 需要 DBA 授权 | V2 建库、建表和写入授权已经完成。业务库和业务账号没有修改。Doris 索引账号仍只有 `LOAD_PRIV`，没有该表的 `SELECT_PRIV` |
+| 尚未完成 | Doris 专用账号按 `ingestion_id` 读取索引并与 MySQL 原文关联。Offset 提交和后台持续消费仍未开启 |
 
 既有 Pipeline、DEV_ONLY 和 Kafka 消费仍按原路径工作。ODS 不替换它们，也不提交 Offset，也不启动后台循环。
 
@@ -139,7 +139,7 @@ MySQL 重复键只认错误码 1062 和 1586。其他 `SQLState 23000`，例如�
 
 开关是 `mtx.rdp.ods.ingestion.enabled`，默认 `false`。Company profile 启动不创建 ODS Kafka Bean，也没有后台循环。`scripts/start-company.sh` 只导出四个 DEV_ONLY 账号变量，不读取 ODS 账号；ODS 关闭时这不影响启动。打开 ODS 前必须另行提供完整环境变量。
 
-ODS 的 Doris 地址、库、账号和表使用 `mtx.rdp.ods.ingestion` 自己的配置，不读取 `mtx.rdp.doris.writer.enabled`，也不复用 Pipeline Writer 的库、表和账号。Company profile 的主机仍是已有地址：MySQL `192.168.1.50:3306`，Kafka `192.168.1.51:9092`，Doris FE `192.168.1.50:8030`，BE `192.168.1.50:8040,192.168.1.51:8040`。库名、Topic、消费组和账号默认留空。打开后缺少任一项，或账号是 root，启动失败。不使用业务库，也不使用 `mtx_rdp_dev_only`。
+ODS 的 Doris 地址、库、账号和表使用 `mtx.rdp.ods.ingestion` 自己的配置，不读取 `mtx.rdp.doris.writer.enabled`，也不复用 Pipeline Writer 的库、表和账号。Company profile 的主机仍是已有地址：MySQL `192.168.1.50:3306`，Kafka `192.168.1.51:9092`，Doris FE `192.168.1.50:8030`，BE `192.168.1.50:8040,192.168.1.51:8040,192.168.1.52:8040`。库名、Topic、消费组和账号默认留空。打开后缺少任一项，或账号是 root，启动失败。不使用业务库，也不使用 `mtx_rdp_dev_only`。ODS Consumer 单独设置 `auto.offset.reset=earliest`，共享的 Kafka 工具方法仍不设置这项。`enable.auto.commit` 保持 `false`，`pollOnce` 不调用 `commitSync` 或 `commitAsync`。
 
 正文上限是模型常量 1048576 字节，也就是 1 MiB。配置没有另一个上限。MySQL 草案用同一数字做长度检查。
 
@@ -202,7 +202,7 @@ PROPERTIES (
 
 ## 6. Company V2 初始化结果
 
-2026-12-01 在 `192.168.1.50` 完成 V2 资源初始化。管理连接只用于建库、授权和验收清理。Worker 账号不是 root。密码只写在模式 `600` 且被 Git 忽略的 `.env`，不写入本报告。没有修改 `trade_flow`、`trade_analytics`、`trade_warehouse`、`mtx_rdp_dev_only` 或现有业务账号。没有改 Doris 全局副本配置。测试行已经按主键删除，两张 V2 表的验收数据剩余 0 行。
+2026-12-01 在 `192.168.1.50` 完成 V2 资源初始化。管理连接只用于建库、授权和当时的冒烟清理。Worker 账号不是 root。密码只写在模式 `600` 且被 Git 忽略的 `.env`，不写入本报告。没有修改 `trade_flow`、`trade_analytics`、`trade_warehouse`、`mtx_rdp_dev_only` 或现有业务账号。没有改 Doris 全局副本配置。当时的冒烟行已按主键删除。第 9 节的 Worker 验收行按 `ingestion_id` 保留，没有清表。
 
 MySQL 服务器实际版本是 `8.0.4-rc-log`，主机名 `dp`。这不是 ADR-0005 的 8.0.46。`CREATE TABLE` 语句里的 `CHECK` 被服务器接受后没有保留，`SHOW CREATE TABLE` 中没有检查约束，`information_schema.CHECK_CONSTRAINTS` 也不存在。1 MiB 上限仍只由 Java 模型执行。
 
@@ -216,9 +216,9 @@ Doris FE 实际版本是 `doris-4.0.7-rc02-35854e7e92a`。三个 BE 都存活：
 
 专用账号 `mtx_rdp_ods_index`@`192.168.1.85` 对这张表有 `LOAD_PRIV`。Doris 同时显示该用户对 `internal.information_schema` 和 `internal.mysql` 有默认 `Select_priv`，没有业务库权限。Stream Load 返回 HTTP 200、`Status=Success`、加载 1 行、过滤 0 行。FE 重定向到 `192.168.1.52:8040`。原先 Company 允许名单只有前两台 BE，这次已把第三台写入两个应用的 `application-company.yml`。管理账号按 `ingestion_id` 查到同一行，随后删除。
 
-ODS 开关仍是 `false`。Kafka Topic、消费组和端到端单次消息验收还没有做。`.env` 中的 ODS 变量不会被 `start-company.sh` 读取。
+ODS 默认开关仍是 `false`。`scripts/start-company.sh` 继续只读取四个 DEV_ONLY 账号变量。单次验收使用 `scripts/run-company-ods-once.sh`：它从模式 `600` 的 `.env` 加载 ODS 变量，显式打开 `MTX_RDP_CONFIG_LOCAL_FALLBACK=true` 和 ODS 开关，跑完后退出。结果见第 9 节。
 
-只读核验账号需要能执行 `SHOW DATABASES` 和 `SHOW BACKENDS`。Doris 的 `SHOW BACKENDS` 需要 `ADMIN_PRIV`，因此核验账号与写入账号分开：
+下面的只读核验账号没有创建。Doris 的 `SHOW BACKENDS` 需要 `ADMIN_PRIV`，因此它与写入账号分开。这段 SQL 仍是草案：
 
 ```sql
 CREATE USER 'mtx_rdp_check'@'192.168.1.85' IDENTIFIED BY '<由 DBA 保管>';
@@ -249,17 +249,58 @@ GRANT LOAD_PRIV ON mtx_rdp.ods_raw_message_index TO 'mtx_rdp_ods_index'@'192.168
 | 模型与 JDBC 仓库 | `OdsRawMessageTest` 2 个，`OdsStoredRawTest` 2 个，`MysqlOdsRawRepositoryTest` 8 个。覆盖完整正文、UTF-8、SHA-256、相同元数据重复、元数据冲突、正文冲突、明确失败、提交未知，以及 `SQLState 23000` 但不是 1062 的完整性冲突。另覆盖允许和非法状态迁移、正文副本隔离、摘要或长度不符时的读取失败，以及损坏行不被重复消息覆盖。使用脚本化 JDBC，没有连接 Company MySQL |
 | 摄取编排 | `OdsIngestionTest` 8 个。MySQL 失败和提交未知不发布。相同正文下门店、事件号、消息类型或接收时间不同返回冲突且不发布。已索引、索引失败、结果未知和部分成功都沿用原身份。连续三次明确失败都返回 `INDEX_FAILED`，第四次仍用同一身份写成 `INDEXED`。成功后的状态更新失败会改成禁止重放，下一次不再发布 |
 | 本地 Doris HTTP | `DorisOdsIndexWriterTest` 2 个，外加既有 `DorisStructuredRecordWriterTest` 15 个。索引请求不含正文，Publish Timeout 禁止重放 |
-| Kafka 重复消费 | `OdsKafkaIngestionTest` 3 个。同一消息两次 `pollOnce` 只产生一次索引请求，`commitSync` 与 `commitAsync` 次数为 0。无效消息不入库。开关关闭不创建 Bean |
-| Company Doris 实写 | 未执行。既有验收测试继续跳过 |
+| Kafka 重复消费 | `OdsKafkaIngestionTest` 4 个。同一消息两次 `pollOnce` 只产生一次索引请求，`commitSync` 与 `commitAsync` 次数为 0。无效消息不入库。开关关闭不创建 Bean。ODS Consumer 属性为 `enable.auto.commit=false` 且 `auto.offset.reset=earliest` |
+| MySQL 专用账号 | 已用 `mtx_rdp_ods` 完成建表后的数据库操作验收，见第 6 节。这不是 Worker 端到端 |
+| Doris 专用账号 Stream Load | 已用 `mtx_rdp_ods_index` 完成一次独立冒烟：HTTP 200、`Status=Success`、加载 1 行、过滤 0 行，随后按主键删除。这不是 Worker 端到端 |
+| Worker 端到端 | 见第 9 节。Worker 已实际调用 `pollOnce`。MySQL 原文核验通过。Doris 专用账号查询被拒绝，关联核验未完成 |
 
-`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 29，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 96，platform-pipeline 18，app-admin 29，app-worker 165 跳过 2。合计 394，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris 验收。没有连接 Company 数据库，也没有把 Company 实写标成完成。
+`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 29，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 96，platform-pipeline 18，app-admin 29，app-worker 166 跳过 2。合计 395，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris Writer 验收。这次构建本身不连接 Company 数据库。Company 实写证据在第 9 节，不由这次构建代替。
 
 ## 8. 已知限制与后续恢复
 
-1. DBA 授权后才能读取数据库列表、V2 库表、BE 存活和副本数，并决定是否执行第 5 节 DDL。分桶、副本和动态分区都还没有可填写的已验证数字。
-2. Company MySQL 与 Company Doris 都还没有实写。权限不足时不改用 root。
-3. Kafka Offset 提交策略未决，后台持续消费没有开启。
+1. Doris 索引账号 `mtx_rdp_ods_index`@`192.168.1.85` 可以建表描述，不能 `SELECT` `mtx_rdp.ods_raw_message_index`。2026-12-01 的查询返回 `1105`，缺少 `Select_priv`。本次没有改授权，也没有改用 root 查询。补上该表的 `SELECT_PRIV` 后才能完成关联核验。
+2. MySQL 服务器仍是 `8.0.4-rc-log`，不是 ADR-0005 的 8.0.46。这个偏差不是已批准的兼容性决策。Doris 实际副本数是 1，分桶数是 3。
+3. Kafka 验收组不提交 Offset。这不是长期消费方案，后续同组消费者会重新读到这些消息。后台持续消费没有开启。
 4. 原文正文仍然不能进入 Doris。
 5. 状态提交未知时，不能证明 `INDEXED` 已经落库。另一次连接仍可能看到 `BODY_STORED` 并用原身份再发布一次。后续恢复应先按 `ingestion_id` 核对 MySQL 状态和 Doris 标签，再由人工决定是否重试。本阶段不自动做这件事。
 6. 多个 Worker 并发发布同一个标签没有分布式锁。后续若要恰好一次，需要单独设计跨进程互斥，不能用进程内锁代替。
-7. 四个平台的稳定消息身份仍待业务证据。在证据确认前，不把 `source_message_id` 写成正式业务主键。
+7. 四个平台的稳定消息身份仍待业务证据。在证据确认前，不把 `source_message_id` 写成正式业务主键。第 9 节的合成消息只证明工程处理，不证明真实平台身份。
+
+## 9. Company Worker 单次验收
+
+变更前，Company Worker 启动后不创建 ODS Consumer，也不读取 ODS 账号。变更后，只有 `scripts/run-company-ods-once.sh` 显式打开开关并调用一次 `pollOnce`。`scripts/start-company.sh` 的 DEV_ONLY 启动方式不变。
+
+```mermaid
+sequenceDiagram
+    participant Script as run-company-ods-once.sh [新增]
+    participant Runner as CompanyOdsOnceRunner [新增]
+    participant Kafka as Company Kafka [外部]
+    participant ODS as OdsKafkaIngestion.pollOnce [复用]
+    participant MySQL as mtx_rdp_ods.ods_raw_message [外部]
+    participant Doris as mtx_rdp.ods_raw_message_index [外部]
+    Script->>Runner: company profile，ODS 开关 true，单次标记
+    Runner->>Kafka: 不存在则创建验收 Topic，写入一条合成消息
+    Runner->>ODS: pollOnce，不提交 Offset
+    ODS->>MySQL: 保存正文
+    ODS->>Doris: Stream Load 索引
+    Runner-->>Script: 进程退出
+```
+
+2026-12-01 通过 `scripts/run-company-ods-once.sh` 启动 `WorkerApplication`。ODS 开关由命令行参数显式设为 `true`，YAML 默认值仍是 `false`。进程使用 `company` profile，并显式打开 `MTX_RDP_CONFIG_LOCAL_FALLBACK=true`。账号是 `mtx_rdp_ods` 与 `mtx_rdp_ods_index`，不是 root。
+
+Kafka 为 `192.168.1.51:9092` 单节点。Topic `mtx.rdp.ods.raw-message.company-dev` 原先不存在，本次创建为 1 个分区、副本因子 1。没有修改其他 Topic，也没有改 Kafka 全局配置。消费组 `mtx-rdp-ods-company-acceptance` 没有预先创建，由本次 Consumer 加入后出现。`enable.auto.commit=false`。验收结束时该组在这个 Topic 上的已提交 Offset 数量是 0。
+
+合成消息不是真实订单。`sourceSystem=ods-acceptance`，`sourceMessageId=ods-acceptance-b871dbc753d`，`sourceEventId=ods-acceptance-event`，`storeId=store-ods-acceptance`，`messageType=ods.acceptance`，`payloadFormat=utf-8`。正文标记是 `ODS_COMPANY_ACCEPTANCE_ods-acceptance-b871dbc753d`。首条消息在分区 0、Offset 0。同一身份但 `storeId=store-ods-conflict` 的第二条在分区 0、Offset 1。
+
+`pollOnce` 的实际结果：
+
+1. 首条返回 `INDEXED`，`dorisCalled=true`，`ingestion_id=ods-798c8f3f2334370da9f8745d7f217a22bff47fa38e5aee325dd57bdf31b2fd51`。
+2. 元数据冲突返回 `CONFLICT`，`dorisCalled=false`。MySQL 仍是 `store-ods-acceptance` 和 `INDEXED`。
+3. 关闭后用同一消费组从最早位置再拉取，返回 `ALREADY_INDEXED` 然后 `CONFLICT`，两次 `dorisCalled=false`，身份不变。
+4. 没有启动后台循环，没有自动重放 `INDEX_UNKNOWN`。本次没有制造 Doris 结果未知。
+
+随后用 `mtx_rdp_ods` 按这个 `ingestion_id` 查询，只有 1 行。正文与标记一致，UTF-8 长度 49，记录长度 49，记录 SHA-256 与重新计算的 `3f4b9b0722a0fdd5d20a14e3d0453d7af2c98c9175411946b8a848b3edaf1c2d` 一致，格式 `utf-8`，状态 `INDEXED`。来源、消息号、事件号、门店和消息类型与首条消息一致。
+
+`mtx_rdp_ods_index` 可以 `DESC` 和 `SHOW CREATE TABLE`。表有 12 列，没有 `payload_body`。副本属性仍是 `tag.location.default: 1`，分桶数仍是 3。同一账号执行 `SELECT` 被拒绝，错误 `1105`，缺少该表 `Select_priv`。因此没有读到 Doris 行，也不能完成两边关联。MySQL 中的验收行保留。没有删除 Topic 或消息。
+
+这三层要分开看：MySQL 专用账号的库表操作验收已经完成；Doris 专用账号的独立 Stream Load 冒烟已经完成并已清理；Worker 应用级端到端已经跑到 MySQL 原文和 Writer 返回的索引成功，但 Doris 侧的专用账号查询还没有通过。Company ODS 第一阶段端到端验收因此还没有通过。

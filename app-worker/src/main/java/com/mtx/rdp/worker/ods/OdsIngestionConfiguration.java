@@ -73,12 +73,7 @@ public class OdsIngestionConfiguration {
             OdsIngestionProperties properties,
             OdsIngestion ingestion,
             ObjectProvider<ByteConsumerOpener> openers) {
-        Properties client = KafkaConsumerConfigurations.byteConsumer(
-                properties.getBootstrapServers(),
-                properties.getGroupId(),
-                properties.getMaxPollRecords(),
-                (int) properties.getRequestTimeout().toMillis());
-        client.put(ConsumerConfig.CLIENT_ID_CONFIG, "mtx-rdp-ods");
+        Properties client = consumerProperties(properties);
         ByteConsumerOpener opener = openers.getIfAvailable(() -> OdsIngestionConfiguration::openKafkaConsumer);
         Consumer<byte[], byte[]> consumer = opener.open(client);
         try {
@@ -88,6 +83,20 @@ public class OdsIngestionConfiguration {
             consumer.close();
             throw failure;
         }
+    }
+
+    /**
+     * ODS 消费不提交 Offset。新组从最早位置读取，这样产生在启动前的消息不会被 latest 丢掉。
+     */
+    static Properties consumerProperties(OdsIngestionProperties properties) {
+        Properties client = KafkaConsumerConfigurations.byteConsumer(
+                properties.getBootstrapServers(),
+                properties.getGroupId(),
+                properties.getMaxPollRecords(),
+                (int) properties.getRequestTimeout().toMillis());
+        client.put(ConsumerConfig.CLIENT_ID_CONFIG, "mtx-rdp-ods");
+        client.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        return client;
     }
 
     /**

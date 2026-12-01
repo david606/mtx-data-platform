@@ -30,6 +30,7 @@ import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.common.TopicPartition;
@@ -84,6 +85,21 @@ class OdsKafkaIngestionTest {
             assertEquals(0, commits.get());
             assertEquals(0, repository.rows);
         }
+    }
+
+    @Test
+    void odsConsumerDoesNotAutoCommitAndStartsAtTheEarliestOffset() {
+        OdsIngestionProperties properties = new OdsIngestionProperties();
+        properties.setBootstrapServers("192.168.1.51:9092");
+        properties.setGroupId("mtx-rdp-ods-company-acceptance");
+        properties.setMaxPollRecords(100);
+        properties.setRequestTimeout(Duration.ofSeconds(30));
+
+        Properties client = OdsIngestionConfiguration.consumerProperties(properties);
+
+        assertEquals("false", client.getProperty(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG));
+        assertEquals("earliest", client.getProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG));
+        assertEquals("mtx-rdp-ods-company-acceptance", client.getProperty(ConsumerConfig.GROUP_ID_CONFIG));
     }
 
     @Test
