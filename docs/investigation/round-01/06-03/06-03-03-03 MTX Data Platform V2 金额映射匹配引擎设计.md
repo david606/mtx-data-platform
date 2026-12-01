@@ -39,7 +39,7 @@
 下列差异已经写在冻结文档里。本文不修改那些文件，也不另造第三种执行状态。
 
 1. 06-03-01 写“只有 `ACTIVE` 能用于新观测。停用后的版本仍解释旧观测”。06-03-02-03 写：快照条目上的 `RETIRED` 只表示窗口已有右端点；`receivedAt` 落在该窗口内时仍然命中，执行状态按命中的那条映射写成 `MAPPED`。06-03-03-02 已按 06-03-02-03 执行。本文同样按 06-03-02-03 和 06-03-03-02 匹配历史窗口。`RETIRED` 命中不是把该类型重新批准，也不是允许计算。
-2. 零个或多个对应修订的统一规则以已接受的 ADR-0004 为准：返回 `CONTRACT_VERSION_UNRESOLVED`，不产生字段结果，不产生 `ObservedAmount`，不降级成 `UNMAPPED`，匹配引擎不启动。本任务不修改 06-03-02-03，也不把该文件的修订算作本轮完成的工作。核对当前文件时，其第 8 节第 2 步和 06-03-03-01 第 8、9 节已经是这一结果，不再把零个或多个写成 `UNMAPPED`。本文与这两份当前条款对齐。06-03-03-06 仍保留“尚未统一”的暂缓句。本文不修改它，也不把那句暂缓当成匹配引擎可以补造 `UNMAPPED` 的许可。
+2. 零个或多个对应修订的统一规则以已接受的 ADR-0004 为准：返回 `CONTRACT_VERSION_UNRESOLVED`，不产生字段结果，不产生 `ObservedAmount`，不降级成 `UNMAPPED`，匹配引擎不启动。本任务不修改 06-03-02-03，也不把该文件的修订算作本轮完成的工作。核对当前文件时，其第 8 节第 2 步和 06-03-03-01 第 8、9 节已经是这一结果，不再把零个或多个写成 `UNMAPPED`。本文与这两份当前条款对齐。06-03-03-06 正文已经采用同一规则，没有保留「尚未统一」的暂缓句。匹配引擎不把历史暂缓说明当成可以补造 `UNMAPPED` 的许可。本点里「本任务不修改 06-03-02-03」只说明匹配引擎第二轮对齐时没有改那份文件。该文件后来已按 ADR-0004 改过第 8 节；本轮只在它的修订记录里复核，没有再改解析规则。
 3. 06-03-02-03 第 8 节第 6 步写明：同时命中映射和冲突，或命中两条映射，任务失败。它没有单独写“同时命中两条冲突决定”。06-03-03-02 已把后一种定为快照完整性异常，任务失败，不降成 `UNMAPPED`。本文沿用 06-03-03-02。发布阶段的 `WINDOW_OVERLAP` 不改变。
 
 ## 3. 匹配模型
@@ -140,7 +140,7 @@
 
 新到达的报文在任务第一次开始时固定当时最新且校验通过的快照。任务开始之后，即使发布了更新的快照，本次和本次重试仍使用原来的 `snapshotId`。
 
-匹配引擎不选择快照，也不选择契约版本，更不自行创建重放任务。确定性契约解析失败不能因重复重试或新快照发布而变成成功。临时读取失败且候选查找尚未完成时，允许原任务在原 `snapshotId` 下重试，不得记成 `CONTRACT_VERSION_UNRESOLVED`。新快照修正配置后的重新处理必须是显式重放任务。它是新任务，不覆盖旧观测。上一句“当时最新且校验通过”与 06-03-02-03 第 14 节“没有子批次的最新已发布快照”的措辞差异仍待决，本文不决定。
+匹配引擎不选择快照，也不选择契约版本，更不自行创建重放任务。原任务已经写下 `contractVersionId` 时，重试沿用该标识，并在同一快照内重新校验正文。后来新增的修订不回写原任务。确定性契约解析失败不能因重复重试或新快照发布而变成成功。临时读取失败且候选查找尚未完成时，允许原任务在原 `snapshotId` 下重试，不得记成 `CONTRACT_VERSION_UNRESOLVED`。新快照修正配置后的重新处理必须是显式重放任务。它是新任务，不覆盖旧观测。上一句“当时最新且校验通过”与 06-03-02-03 第 14 节“没有子批次的最新已发布快照”的措辞差异仍待决，本文不决定。
 
 ## 6. 匹配算法
 
@@ -154,7 +154,7 @@
    - `ALLOWED_IF_CONTRACT_DEFINES`：使用该 `mappingVersionId`，执行状态是 `MAPPED`。
    - `ALLOWED_AS_UNIDENTIFIED`：执行状态是 `UNMAPPED`，保留该资格和类型编码。
    - `NOT_UNTIL_CONFIRMED`、`DISALLOWED`、`CONFLICT_ONLY`：快照完整性异常，任务失败。不形成该字段的 `MAPPED`，不降成 `UNMAPPED`，不改读最新快照。
-6. 恰好一条冲突、零条映射：执行状态是 `CONFLICT`，保留这一个 `conflictDecisionId`。`proposedType` 为空。
+6. 恰好一条冲突、零条映射：执行状态是 `CONFLICT`，保留这一个 `conflictDecisionId`。`proposedType` 为空。不从候选里选择类型，也不产生 `NormalizedAmount`。
 7. 映射和冲突都没有：执行状态是 `UNMAPPED`。映射引用和 `proposedType` 为空。
 8. 两条及以上映射，或至少一条映射与至少一条冲突同时命中：任务失败。不选择，不降成 `UNMAPPED`，不改读最新快照。
 9. 两条及以上冲突决定：任务失败，视为快照完整性异常。不任选 `conflictDecisionId`，不降成 `UNMAPPED`，不使用该字段已经读到的部分匹配。
@@ -172,7 +172,7 @@
 | `MAPPED` | `mappingId`、`mappingVersion`、`proposedType` 取该版本的目标类型，`mappingEligibility`、`semanticStatus`、`evidenceStatus`、`evidenceRef` 抄录该版本。`conflictDecisionId` 为空。`mappingStatus = MAPPED` |
 | `UNMAPPED` 且没有命中 | `mappingId`、`mappingVersion`、`proposedType`、`mappingEligibility` 为空。`evidenceStatus = NONE`。`semanticStatus = 无法验证`。`conflictDecisionId` 为空 |
 | `UNMAPPED` 且资格是 `ALLOWED_AS_UNIDENTIFIED` | 执行状态仍是 `UNMAPPED`。抄录该版本的资格和类型编码。本文不把 `AMT.UNK.UNIDENTIFIED` 写成已经可以落库的生产类型 |
-| `CONFLICT` | `conflictDecisionId` 指向唯一决定。`proposedType` 为空。不从候选里选一个类型。候选正文只通过决定上的引用读取 |
+| `CONFLICT` | `conflictDecisionId` 指向唯一决定。`proposedType` 为空。不从候选里选一个类型，也不产生 `NormalizedAmount`。候选正文只通过决定上的引用读取 |
 
 `extractionFieldCode` 在能形成观测时是 `OK`。三种失败码留在字段结果上。
 
@@ -375,7 +375,7 @@ CONFLICT，保留这一个 conflictDecisionId，proposedType 为空
 | T03 | 快照条目生命周期是 `ACTIVE`，`receivedAt` 落在窗口内，资格是 `ALLOWED_IF_CONTRACT_DEFINES` | `MAPPED`。抄录 `mappingId`、`mappingVersion`、`proposedType`。`Money` 为空 | 否 |
 | T04 | 快照条目生命周期是 `RETIRED`，`receivedAt` 落在该窗口内，`processedAt` 已经晚于右端点，资格是 `ALLOWED_IF_CONTRACT_DEFINES` | 仍命中该映射，执行状态是 `MAPPED`。不因 `RETIRED` 改成 `UNMAPPED` | 否 |
 | T05 | 该具体路径在快照中没有任何落入窗口的映射或冲突。配置里可以有未发布草稿 | `UNMAPPED`。映射引用和 `proposedType` 为空。`semanticStatus = 无法验证` | 否 |
-| T06 | 恰好一条冲突决定落入窗口，没有映射落入窗口 | `CONFLICT`。保留这一个 `conflictDecisionId`。`proposedType` 为空。不从候选中选择 | 否 |
+| T06 | 恰好一条冲突决定落入窗口，没有映射落入窗口 | `CONFLICT`。保留这一个 `conflictDecisionId`。`proposedType` 为空。不从候选中选择，不产生 `NormalizedAmount` | 否 |
 | T07 | 同一字段、同一 `receivedAt` 落入两条映射窗口 | 任务失败。不挑选，不降成 `UNMAPPED`，不改读最新快照 | 是 |
 | T08 | 同一字段、同一 `receivedAt` 同时落入一条映射和一条冲突 | 任务失败。不挑选，不改读最新快照 | 是 |
 | T09 | 同一字段、同一 `receivedAt` 落入两条冲突决定 | 任务失败，视为快照完整性异常。不任选 `conflictDecisionId`，不降成 `UNMAPPED` | 是 |
@@ -420,7 +420,7 @@ CONFLICT，保留这一个 conflictDecisionId，proposedType 为空
 
 ## 14. 风险与待确认事项
 
-1. 第 2 节第 1 点和第 3 点的上游差异仍在。第 2 点按 ADR-0004 以及当前 06-03-02-03、06-03-03-01 对齐。06-03-03-06 的“尚未统一”暂缓句还没有删除，本文不修改它。
+1. 第 2 节第 1 点和第 3 点的上游差异仍在。第 2 点按 ADR-0004 以及当前 06-03-02-03、06-03-03-01 对齐。06-03-03-06 正文已经没有「尚未统一」暂缓句，本文不再引用这句已不存在的文字。
 2. 一个路径多重命中导致任务失败时，同一任务中其他路径已经写出的观测是否一起撤销，上游没有存储事务。本文不规定。
 3. 06-03-02-03 第 14 节没有写加载后的资格防御。本文已在第 6 节第 5 步规定这三种资格使任务失败。上游原文没有改。同一任务中其他路径已经写出的观测是否一起撤销，仍见上一条。
 4. `observationId` 的生成算法、观测身份的字节编码和唯一索引仍未冻结。逻辑身份沿用 06-03-03-02。
@@ -485,3 +485,7 @@ CONFLICT，保留这一个 conflictDecisionId，proposedType 为空
 | 新增 T33：接入端未提供 `contractVersionId`，明确外部版本号在当前固定快照内对应多个内部修订时上游阻断 | 第 12 节 |
 
 T33 和修改后的 T22 都标明未执行。没有新增错误码、状态、领域对象或数据库结构。没有执行这些验收场景。
+
+## 19. 第四轮修订记录
+
+本轮更正第 2 节第 2 点和第 14 节第 1 点里已经过时的「尚未统一」引用，并写明「本任务不修改 06-03-02-03」只指第二轮范围。第 5.2 节补上：已保存的 `contractVersionId` 在原任务重试时沿用，并在同一快照内重新校验正文。第 6 节的 `CONFLICT` 和 T06 补上 ADR-0003 已接受的「不产生 `NormalizedAmount`」。匹配算法和观察身份没有改。没有新增错误码或执行状态。没有执行验收场景。

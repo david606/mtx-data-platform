@@ -2,6 +2,7 @@
 
 - 日期：2026-12-01。
 - 状态：设计提案。等待架构师确认。不是已接受决策，不关闭 [P2 准入清单](Stage-C-P2-正式写入准入清单.md) 的 OPEN 项。
+- 2026-12-01 复核：按 ADR-0004 核对三份冻结设计后修订本提案。修订原因见 [同步记录](Stage-C-P2-01-R1-ADR-0004设计文档同步记录.md) 和第 12 节。
 - 本轮没有修改 Java、SQL 或 ADR，没有连接 Company，也没有执行 DDL。
 
 变更前没有正式标准化结果链路。P0 停在内存，ODS 只保存原文和索引，DEV_ONLY 只写测试表。
@@ -29,9 +30,9 @@ sequenceDiagram
     participant DorisFact as Doris 标准字段结果 [规划中]
     participant DorisObs as Doris 字段观察 [规划中]
     Task->>Resolve: 已固定的 snapshotId
-    alt 版本不能唯一确定或质量不能通过
+    alt 版本不能唯一确定，或标准化门禁、质量不能通过
         Resolve-->>Task: 阻断，不写标准结果
-    else 映射为 MAPPED
+    else 映射为 MAPPED，且标准化门禁与质量都通过
         Map->>DorisFact: 一条字段一个标准值
     else UNMAPPED 或 CONFLICT
         Map->>DorisObs: 保留观察，不写标准值
@@ -59,7 +60,7 @@ sequenceDiagram
 | 来源 | 已经决定的内容 | 没有决定的内容 |
 | --- | --- | --- |
 | [ADR-0003](../decisions/0003-unmapped-conflict-observation.md) | `UNMAPPED` 与 `CONFLICT` 都保留观察。运行时不从冲突候选里选择类型。冲突决定不可变。`CONFLICT` 不生成 `NormalizedAmount` | 标准化算法、表结构、新的执行状态。观察功能尚未编码 |
-| [ADR-0004](../decisions/0004-external-contract-version-resolution.md) | 在已经固定的快照内、金额路径提取前解析外部契约版本。恰好一个修订才继续。零个或多个是 `CONTRACT_VERSION_UNRESOLVED`，不写字段结果，也不补造 `UNMAPPED`。观察身份是 `rawPayloadRef + snapshotId + contractVersionId + fieldPath`。原任务重试不换快照。新快照重新处理必须是另一个显式重放任务 | 第一份快照的几种「最新」措辞是否同义，以及校验失败能否跳过快照。物理表、索引、事务和 Java 实现。该 ADR 写明存储设计要等三份冻结文档修订之后 |
+| [ADR-0004](../decisions/0004-external-contract-version-resolution.md) | 在已经固定的快照内、金额路径提取前解析外部契约版本。恰好一个修订才继续。零个或多个是 `CONTRACT_VERSION_UNRESOLVED`，不写字段结果，也不补造 `UNMAPPED`。观察身份是 `rawPayloadRef + snapshotId + contractVersionId + fieldPath`。原任务重试不换快照。新快照重新处理必须是另一个显式重放任务。三份设计文档的解析规则已与该决策正文一致 | 第一份快照的几种「最新」措辞是否同义，以及校验失败能否跳过快照。物理表、索引、事务和正式结果模型的 Java 实现。ADR 开篇仍保留接受当时「尚未修订」的句子，本提案不改 ADR |
 | [ADR-0005](../decisions/0005-mysql-doris-storage-baseline.md) | MySQL 8.0.46 与 Doris 4.0.7 是目标服务器版本。Doris 不承担任务终态、配置发布、审计权威或原始报文正文 | 驱动、字符集、库表、分区、分桶和副本 |
 | P0 内存编排 | 质量失败、拒绝或 `QUALITY_INDETERMINATE` 都不调用 Writer | 正式质量规则和正式落库 |
 | ODS 第一阶段 | MySQL 保存原文正文，Doris 只保存不含正文的索引 | 不表示 DWD 或标准化结果已经存在 |
@@ -102,7 +103,7 @@ sequenceDiagram
 | `rawPayloadRef` | 业务必需 | 指向原文，不带正文。与 ODS 引用的对应关系见第 10 节 |
 | `snapshotId` | 业务必需 | 任务第一次成功固定后不再更换 |
 | 契约家族、外部版本、内部 `contractVersionId` | 业务必需 | 只有唯一解析成功后才写入内部版本 |
-| 标准化规则版本 | 暂不新增 | 金额映射规则已经封存在该快照的契约版本里。另建规则包版本会形成第二套版本，本提案不新增 |
+| `parserVersion`、`normalizationRuleVersion`、`conversionRuleVersion` | 仍 OPEN，本提案不分配 | 06-03-03-06 把这三项写成与 `contractVersionId` 分开的字段。分配和发布尚未设计。`NO_CONVERT` 不是版本号。内部契约版本只确定已封存契约身份和金额路径清单，不能代替这三项 |
 | 质量阶段结果 | 业务必需 | 使用现有 `QualityResult` 的通过、拒绝、失败、无法判断。无法判断不是通过 |
 | 处理状态与失败分类 | 业务必需 | 版本阻断使用 ADR-0004 已有的三个码，不新造错误码 |
 | 处理时间 | 审计 | 本次执行时钟，使用 UTC |
@@ -110,7 +111,7 @@ sequenceDiagram
 
 ### 3.2 标准字段结果
 
-只在契约版本已经确定、映射状态是 `MAPPED`、并且质量阶段通过时形成。一行是一个标准值。
+只在契约版本已经确定、映射状态是 `MAPPED`、标准化门禁通过、并且质量阶段通过时形成。`MAPPED` 本身不是标准化成功。标准化门禁使用的规则版本仍未分配。一行是一个标准值。
 
 | 信息 | 分类 | 提案 |
 | --- | --- | --- |
@@ -144,7 +145,7 @@ sequenceDiagram
 
 1. 第一份快照怎样从「最新已发布」几种措辞里选出，仍然 OPEN。本提案不挑选。
 2. 任务一旦写下 `snapshotId`，重试只读这份快照。临时性读取失败可以在原任务上再读。确定性解析失败不能靠重试换成新快照。
-3. 金额标准化规则版本就是这份快照里的 `contractVersionId`。不平行再钉一个规则包版本。
+3. 内部 `contractVersionId` 只确定这份快照里的契约身份、正文和金额路径清单。`parserVersion`、`normalizationRuleVersion` 和 `conversionRuleVersion` 仍是 Pipeline 设计里的独立字段，分配方式 OPEN。本提案不把它们收进契约版本，也不编造版本号。
 4. 原任务重试不新建任务，不更换快照，不把重试写成重放。
 5. 要用新快照重新处理，必须新建显式重放任务。新任务有新的任务身份。重复提交同一次重放不得再创建任务。重放请求号的算法 ADR 没有规定，仍 OPEN。
 6. 新快照形成新的观察身份，因为身份里包含 `snapshotId`。它不覆盖旧快照已经写下的观察，也不修改旧快照。
@@ -158,7 +159,7 @@ sequenceDiagram
 | 家族、`contractId` 或外部版本不一致 | 不写 | 不写 | `CONTRACT_IDENTITY_MISMATCH` |
 | 契约正文哈希不符 | 不写 | 不写 | `CONTRACT_VERSION_HASH_MISMATCH`，不用已经读到的部分路径 |
 | 路径清单为空 | 不写字段行 | 不写 | 这是成功的空字段结果，不是未映射 |
-| 版本已确定且匹配为 `MAPPED`，质量通过 | 写一行标准值 | 不写 | 可以进入后续查询 |
+| 版本已确定且匹配为 `MAPPED`，标准化门禁与质量都通过 | 写一行标准值 | 不写 | `MAPPED` 只表示可以进入后续门禁。门禁使用的规则版本仍未分配 |
 | `UNMAPPED` | 不写 | 保留观察 | 不伪装成标准值 |
 | `CONFLICT` | 不写 | 保留观察，`proposedType` 为空 | 不生成 `NormalizedAmount`，不进入金额计算 |
 | 质量拒绝、失败或无法判断 | 不写 | 不写 | 沿用 P0：Writer 不执行 |
@@ -273,7 +274,7 @@ MySQL 继续保存原始报文正文。Doris ODS 索引只回答「这封原文�
 以下项目本提案不关闭：
 
 1. 第一份快照的选择措辞，以及校验失败能否跳过快照。
-2. ADR-0004 要求先修订 06-03-02-03、06-03-03-01 和 06-03-03-03，才进入 Java 与存储设计。是否允许先做不含提取和 DDL 的核心类型，需要明确授权。
+2. 三份设计文档的契约版本解析规则已经与 ADR-0004 正文一致。正式结果模型尚未接受，核心 Java 类型仍然不能开始。
 3. 正式结果引用 `RawPayloadRef` 还是 ODS 的 `ods-raw:` 引用。
 4. 标准字段编码目录何时从草稿变为有效编码。
 5. 金额值的物理类型、单位未知时的保存形式。
@@ -284,6 +285,9 @@ MySQL 继续保存原始报文正文。Doris ODS 索引只回答「这封原文�
 10. 显式重放请求号怎样生成。
 11. 冲突决定正文的保存位置。
 12. 正式账号、Topic 和 BE 允许名单。它们不从 DEV_ONLY 配置继承。
+13. `parserVersion`、`normalizationRuleVersion`、`conversionRuleVersion` 如何分配和发布。
+14. 06-03-03-06 写显式重放可以由调用方指定另一份快照。06-03-03-03 第 10.4 节写换用新契约必须固定另一个 `snapshotId`。ADR-0004 写新任务按第一次开始的选择规则固定快照。这几句尚未统一。
+15. 06-03-03-05 仍写 06-03-02-03 第 8 节第 2 步会把零个或多个修订记成 `UNMAPPED`。当前第 8 节已经改为 `CONTRACT_VERSION_UNRESOLVED`。该交叉引用过时。本轮不改 06-03-03-05 的观察规则。
 
 ## 11. 后续代码实施切片及依赖关系
 
@@ -291,9 +295,21 @@ MySQL 继续保存原始报文正文。Doris ODS 索引只回答「这封原文�
 
 确认之后的依赖顺序：
 
-1. 只在 `platform-core` 增加不可变的执行固定、标准字段结果和字段观察类型，以及对应单元测试。不读取快照，不提取金额，不连接数据库。这一步仍要先越过第 10 节第 2 项的 ADR 限制。
+1. 只在 `platform-core` 增加不可变的执行固定、标准字段结果和字段观察类型，以及对应单元测试。不读取快照，不提取金额，不连接数据库。这一步还要等本提案被接受，并单独授权。三份文档的解析规则同步没有授权这一步。
 2. `platform-pipeline` 增加一个内存端口，把已通过的字段结果和观察结果分开返回。质量未通过时两者都为空。不依赖 Writer。
 3. 单独批准物理表之后，再在 `platform-writer` 实现正式写入。Worker 负责装配。`Partial` 和 `Unknown` 停止，不换标签。
 4. Company 写入、正式 Worker 持续运行和 DWD 投影都不在这些切片里。
 
 最小代码切片是第 1 步。它现在还不能开始。
+
+## 12. 本轮复核修订
+
+本轮没有关闭第 10 节的 OPEN 项，也没有把方案 C 升成已接受模型。
+
+修订原因：
+
+1. 第 3.1 节原来把标准化规则版本收成 `contractVersionId`。06-03-03-06 仍把解析器版本、标准化规则版本和换算规则版本列为三个未分配字段。内部契约版本只封存契约身份和金额路径，不能代替这三项。
+2. 第 5 节原来在 `MAPPED` 且质量通过时直接写标准值。Pipeline 与 06-03-03-04 还要求标准化门禁通过，并且规则版本固定记录成功之后才写 `NormalizedAmount`。`MAPPED` 不是标准化成功。
+3. 第 10 节第 2 项原来仍把「三份文档尚未按 ADR-0004 修订」写成进入 Java 的障碍。复核后，三份文档的解析规则已经与 ADR-0004 正文一致。剩下的障碍是结果模型尚未接受，以及第 10 节其余 OPEN 项。
+
+观察身份、`RawPayloadRef` 与 ODS `ods-raw:` 的差异、Duplicate Key 不是唯一性约束、正式 Doris 物理设计待确认，这四项本轮保持原结论。

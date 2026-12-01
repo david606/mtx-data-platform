@@ -154,7 +154,7 @@ trade-flow 怎样读取字段，只说明旧系统行为，不是平台官方契
 
 版本确定之后，按该行记录的 `body_encoding` 校验正文，并使用 06-03-02-03 的路径分类。只有 `CONTRACT_PATHS_READY` 才读取路径清单。`CONTRACT_PATHS_EMPTY` 成功返回空字段结果。`CONTRACT_PATHS_UNDEFINED`、`CONTRACT_PATHS_CORRUPT` 和 `CONTRACT_PATH_INTEGRITY_FAILED` 都阻断。家族身份、`contractId` 或外部版本号不一致时返回 `CONTRACT_IDENTITY_MISMATCH`。正文哈希不符时返回 `CONTRACT_VERSION_HASH_MISMATCH`，不使用已经读到的部分路径。这两种和 `CONTRACT_VERSION_UNRESOLVED` 都不进入路径提取。不按 `processedAt` 选择，也不因为后来发布了新契约就改读最新清单。
 
-临时读取或加载尚未完成、因而还没有得出零个、一个或多个修订时，允许原任务使用原 `snapshotId` 重试，不得把这次失败记成 `CONTRACT_VERSION_UNRESOLVED`，也不得切换最新快照。查找已经完成的零个或多个修订是确定性失败。原任务重复重试仍然失败，不更换 `snapshotId`。修正配置并发布新快照后，重新处理必须创建显式重放任务。显式重放是新任务，不复用原任务身份和幂等键，并遵守 ADR-0003，不覆盖已经写下的历史观测。观测身份仍是 `rawPayloadRef + snapshotId + contractVersionId + fieldPath`。
+临时读取或加载尚未完成、因而还没有得出零个、一个或多个修订时，允许原任务使用原 `snapshotId` 重试，不得把这次失败记成 `CONTRACT_VERSION_UNRESOLVED`，也不得切换最新快照。查找已经完成的零个或多个修订是确定性失败。原任务重复重试仍然失败，不更换 `snapshotId`。原任务已经写下 `contractVersionId` 时，重试沿用该标识，并在同一快照内重新校验正文。后来新增的修订不回写原任务。修正配置并发布新快照后，重新处理必须创建显式重放任务。显式重放是新任务，不复用原任务身份和幂等键，并遵守 ADR-0003，不覆盖已经写下的历史观测。观测身份仍是 `rawPayloadRef + snapshotId + contractVersionId + fieldPath`。
 
 已确认事实：06-03-01 写明重试幂等键尚未设计。本文只给出逻辑身份，不把它写成已经实现的存储，也不新增数据库表。
 
@@ -371,3 +371,4 @@ trade-flow 怎样读取字段，只说明旧系统行为，不是平台官方契
 | 第二轮审查 | 设计纠错。`payloadFormat` 进入 v3 正文哈希。路径结果拆成五种分类。完整性失败阻断整次提取。修订号的分配顺序改由 06-03-02-03 的材料指纹决定 |
 | 第三轮审查 | 与 06-03-02-03 对齐，不改提取模型。`payloadFormat` 已纳入 `contract-version-v3` 正文。`contract-material-v1` 已用于材料相同性判断。`sourceRevision` 在正文哈希计算前分配。路径状态分类与 06-03-02-03 保持一致。v2 历史哈希保持原定义 |
 | 第四轮 | 按已接受的 ADR-0004 同步契约版本解析。零个或多个修订改为 `CONTRACT_VERSION_UNRESOLVED` 并阻断，不降级为 `UNMAPPED`。区分临时读取失败和确定性解析失败。新快照上的重新处理改为显式重放。本节新增测试未执行 |
+| 第五轮 | 复核第 8、9 节。零个与多个修订都已列为 `CONTRACT_VERSION_UNRESOLVED`。第 8 节补上：已保存的 `contractVersionId` 在原任务重试时沿用，并在同一快照内重新校验正文。本节测试仍未执行 |
