@@ -1,0 +1,126 @@
+# Stage C / P0 单次内存编排实施记录
+
+- 状态：P0 内存编排已实现，并通过本仓库单元测试。不是生产数据链路，不读取 ODS，也不写入 DWD。
+- 前提：本轮任务确认只做内存编排，不访问数据库，不提交 Offset，不领取任务。对应 [Stage C 第一轮路线](Stage-C-第一轮架构骨架落地路线与端到端链路规划.md) 第 10 节。该路线不改写正式落地规划第 11 节。
+- 基线：实现时 HEAD 为 `e764e04`。
+
+## 1. 目标和范围
+
+本轮只验证一条内存函数可以按固定顺序协作：
+
+1. 读取并固定本次契约快照。
+2. 用现有 `ContractVersionUniqueness.resolve` 解析外部契约版本。
+3. 唯一匹配后调用 Transform。
+4. 调用 Quality。
+5. Quality 通过后调用内存 Writer。
+
+没有连接 MySQL、Doris、Kafka，没有提交或重置 Offset，没有任务领取、ODS 原文读取或 DWD 持久化。`ContractVersionUniqueness` 的规则没有改。DEV_ONLY Worker 的启动和执行路径没有改。
+
+## 2. 编排入口和模块职责
+
+| 模块 | 职责 |
+| --- | --- |
+| `platform-core` | 复用契约唯一性解析。新增一次快照 `ContractSnapshot`、只读一次的 `ContractSnapshotReader`，以及带已解析内部版本的 `ContractTransform` |
+| `platform-pipeline` | `ContractMemoryPass` 执行单次编排。POM 仍只依赖 `platform-common` 和 `platform-core` |
+| `platform-transform` | `Utf8ContractTransform` 复用 `Utf8StructureTransform`。不补充四平台业务字段 |
+| `platform-quality` | 继续使用 `RequiredStructureCheck`。无法判断由 `QualityResult.Indeterminate` 表示，现有结构检查不会主动产生它 |
+| `platform-writer` | 继续使用 `InMemoryRecordWriter`。回执只表示内存写入 |
+| `app-worker` | 测试装配上述内存实现。没有改 `WorkerApplication` 或 DEV_ONLY 入口 |
+
+模块依赖没有变化。Pipeline 不依赖 Transform、Quality、Writer 的实现，由调用方传入三个阶段。
+
+## 3. 执行顺序
+
+变更前，正式单次编排是 `SinglePassPipeline`：接入、转换、质量、写入，不含契约版本解析。DEV_ONLY 另有 `DevOnlySingleExecution`，它解析契约版本，但不经过 Quality。
+
+```mermaid
+sequenceDiagram
+    participant Caller as 调用方 [复用]
+    participant Pipeline as SinglePassPipeline [复用]
+    participant Transform as TransformStage [复用]
+    participant Quality as QualityStage [复用]
+    participant Writer as WriterStage [复用]
+    Caller->>Pipeline: execute(PipelineInput)
+    Pipeline->>Transform: transform
+    Pipeline->>Quality: check
+    Pipeline->>Writer: write
+```
+
+变更后，新增一条独立的内存入口。原 `SinglePassPipeline` 和 DEV_ONLY 路径仍可调用。
+
+```mermaid
+sequenceDiagram
+    participant Caller as 调用方 [新增]
+    participant Pass as ContractMemoryPass [新增]
+    participant Snapshot as ContractSnapshotReader [新增]
+    participant Resolve as ContractVersionUniqueness.resolve [复用]
+    participant Transform as ContractTransform [新增]
+    participant Quality as QualityStage [复用]
+    participant Writer as WriterStage [复用]
+    Caller->>Pass: execute 一次
+    Pass->>Snapshot: read 一次 [新增]
+    Pass->>Resolve: 使用本次快照副本和外部版本
+    alt 零个或多个匹配
+        Resolve-->>Pass: CONTRACT_VERSION_UNRESOLVED
+    else 唯一内部契约版本
+        Pass->>Transform: 传入快照标识和内部版本
+        alt 转换失败
+            Transform-->>Pass: TRANSFORM_FAILED
+        else 转换成功
+            Pass->>Quality: check
+            alt 拒绝、失败或无法判断
+                Quality-->>Pass: 非成功，不调用 Writer
+            else 通过
+                Pass->>Writer: 内存写入
+            end
+        end
+    end
+```
+
+节点：
+
+| 节点 | 状态 | 模块与职责 |
+| --- | --- | --- |
+| `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform` | 新增 | `platform-core`。固定快照和转换端口 |
+| `ContractVersionUniqueness.resolve` | 复用 | `platform-core`。零个或多个匹配都是 `CONTRACT_VERSION_UNRESOLVED` |
+| `ContractMemoryPass` | 新增 | `platform-pipeline`。单次顺序和失败停止 |
+| `Utf8ContractTransform` | 新增 | `platform-transform`。只复用 UTF-8 文本转换 |
+| `RequiredStructureCheck`、`InMemoryRecordWriter` | 复用 | Quality 与内存 Writer |
+| `SinglePassPipeline` | 修改 | 收到 `QualityResult.Indeterminate` 时停止，不调用 Writer |
+| `WorkerApplication`、DEV_ONLY 入口 | 复用 | 行为不变 |
+
+对既有链路的影响：原接入编排仍按 Connector、Transform、Quality、Writer 执行。新增的无法判断结果会阻止 Writer。DEV_ONLY、Kafka 消费和 ODS 路径没有改。
+
+## 4. 失败语义
+
+成功使用现有 `PipelineOutcome.SUCCEEDED`。本轮把它作为这条内存链路的成功，不另造 `SUCCESS`。
+
+| 结果 | 含义 | 后续阶段 |
+| --- | --- | --- |
+| `SUCCEEDED` | 唯一解析、转换、质量通过，内存 Writer 接受 | 已完成这一次调用 |
+| `CONTRACT_VERSION_UNRESOLVED` | 快照内零个或多个匹配 | Transform、Quality、Writer 不执行 |
+| `TRANSFORM_FAILED` | 转换返回失败或抛出异常 | Quality、Writer 不执行 |
+| `QUALITY_FAILED` | 质量检查失败、结果为空或抛出异常 | Writer 不执行 |
+| `QUALITY_REJECTED` | 现有结构检查拒绝 | Writer 不执行 |
+| `QUALITY_INDETERMINATE` | 质量无法判断 | Writer 不执行，不能当成通过 |
+| `WRITER_FAILED` | 内存写入失败或抛出异常 | 整体不是 `SUCCEEDED` |
+
+内部契约版本由调用方显式标记为未提供，只按家族和外部版本计数。编排不选择最新版本，也不在阶段之间更换快照。每次调用只处理一条报文，没有后台线程，也没有自动重试。
+
+## 5. 测试覆盖
+
+`ContractMemoryPassTest` 覆盖成功、零匹配、多匹配、转换失败、质量失败、质量无法判断、写入失败和快照只读取一次。断言包含调用顺序和次数，以及 Writer 收到的报文内容。
+
+`ContractMemoryAssemblyTest` 用 `Utf8ContractTransform`、`RequiredStructureCheck` 和 `InMemoryRecordWriter` 装配一次成功和一次结构拒绝。测试不启动 Spring，也不连接外部系统。
+
+## 6. 尚未实现
+
+- 真实 ODS 原文读取。
+- MySQL 或 Doris 上的 DWD 持久化。
+- Kafka 消费、Offset 提交和任务领取。
+- 四个平台的业务字段映射。
+- 快照选择。ADR-0004 仍不决定如何取得快照，本轮只接受调用方已经交给编排的快照。
+
+## 7. 后续阶段进入条件
+
+进入路线中的 P1 之前，仍要单独授权夹具或开发链路的服务器访问。进入 P2 的真实 Doris 写入之前，仍要单独决定写入记录和列类型。当前内存回执不能作为这些授权已经存在的证据。
