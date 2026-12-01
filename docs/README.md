@@ -8,7 +8,7 @@
 | [design](design/) | 经评审的详细设计 | 尚无正式设计，目录仅作占位 |
 | [database](database/) | 元数据与 Doris 的库表说明 | 尚无已确认模型 |
 | [api](api/) | 对外或模块间接口说明 | 尚无已确认契约 |
-| [development](development/) | 本地开发、构建和调试约定，以及工程准入评估 | 已写入 JDK 25 构建说明、[当前工程准入边界与下一阶段实施路线评估](development/当前工程准入边界与下一阶段实施路线评估.md)、[Stage C 第一轮架构骨架落地路线与端到端链路规划](development/Stage-C-第一轮架构骨架落地路线与端到端链路规划.md)、[Stage C / P0 单次内存编排实施记录](development/Stage-C-P0-单次内存编排实施记录.md)、[开发环境凭据整改记录](development/dev-environment-credential-remediation.md)、[Doris 结构化结果 Writer 实现报告](development/Doris结构化结果Writer实现报告.md)、[ODS 第一阶段模型与持久化链路实施报告](development/ODS第一阶段模型与持久化链路实施报告.md) 和 [Stage C / P1 DEV_ONLY 启动入口说明](development/Stage-C-P1-DEV_ONLY-启动入口说明.md) |
+| [development](development/) | 本地开发、构建和调试约定，以及工程准入评估 | 已写入 JDK 25 构建说明、[当前工程准入边界与下一阶段实施路线评估](development/当前工程准入边界与下一阶段实施路线评估.md)、[Stage C 第一轮架构骨架落地路线与端到端链路规划](development/Stage-C-第一轮架构骨架落地路线与端到端链路规划.md)、[Stage C / P0 单次内存编排实施记录](development/Stage-C-P0-单次内存编排实施记录.md)、[开发环境凭据整改记录](development/dev-environment-credential-remediation.md)、[Doris 结构化结果 Writer 实现报告](development/Doris结构化结果Writer实现报告.md)、[ODS 第一阶段模型与持久化链路实施报告](development/ODS第一阶段模型与持久化链路实施报告.md)、[Stage C / P1 DEV_ONLY 启动入口说明](development/Stage-C-P1-DEV_ONLY-启动入口说明.md) 和 [Stage C / P1 DEV_ONLY 启动入口整改与 Company 环境复核报告](development/Stage-C-P1-DEV_ONLY-启动入口整改与Company环境复核报告.md) |
 | [deployment](deployment/) | 部署拓扑与发布步骤 | 尚无已确认部署方案 |
 | [operations](operations/) | 运行、告警和排障 | 尚无已确认运行手册 |
 | [decisions](decisions/) | 架构与技术基线决策 | 已记录版本锁定和 [Nacos 配置中心](decisions/0006-nacos-config-center.md) |

@@ -21,25 +21,27 @@ sequenceDiagram
     Note over Worker: 默认启动不进入 DevOnlyChainMain
 ```
 
-变更后，操作者运行 `scripts/run-devonly-chain.sh`。脚本只解析白名单，检查必需项，再用 Maven 的 `spring-boot:run` 把同一个主类作为本次进程入口。正式 Worker 的默认主类仍然是 `WorkerApplication`。
+变更后，操作者运行 `scripts/run-devonly-chain.sh`。脚本只解析仓库根目录 `.env` 的白名单，检查必需项，先安装 `app-worker` 及其依赖，再用 `java` 直接启动 `DevOnlyChainMain`。不使用 `spring-boot:run`。正式 Worker 的默认主类仍然是 `WorkerApplication`。
 
 ```mermaid
 sequenceDiagram
     participant Operator as 操作者 [外部]
-    participant Script as run-devonly-chain.sh [新增]
+    participant Script as run-devonly-chain.sh [修改]
     participant Env as .env [外部]
+    participant Maven as mvnw [复用]
     participant Main as DevOnlyChainMain [复用]
     participant Worker as WorkerApplication [复用]
     Operator->>Script: 无参数，或 rerun-failed testTaskId
-    Script->>Env: 仅在文件为 0600 时读取 MTX_RDP_DEV_* 白名单
+    Script->>Env: 仅在普通文件且权限为 0600、没有 ACL 时读取白名单
     Note over Script: 调用者环境变量优先。脚本不连接数据库，不发送 Kafka
-    Script->>Main: mvnw spring-boot:run，主类为 DevOnlyChainMain
+    Script->>Maven: 安装 app-worker 及依赖，并解析运行时类路径
+    Script->>Main: java -cp 只启动 DevOnlyChainMain
     Note over Worker: 默认启动不进入 DevOnlyChainMain
 ```
 
 | 状态 | 节点 | 模块 | 职责 |
 | --- | --- | --- | --- |
-| [新增] | `scripts/run-devonly-chain.sh` | 仓库脚本 | 加载白名单、拒绝不完整配置，并转交已有主类 |
+| [修改] | `scripts/run-devonly-chain.sh` | 仓库脚本 | 加载白名单、拒绝不完整配置，并用 java 启动已有主类 |
 | [复用] | `DevOnlyChainMain` | `app-worker` | 读取进程环境并执行一次链路或重新执行失败任务 |
 | [复用] | `DevOnlyChainSettings`、`DevOnlyDatabaseName`、`DorisBeEndpoint` | `app-worker`、`platform-writer` | 继续校验账号、库名和 BE 地址 |
 | [复用] | `WorkerApplication` | `app-worker` | 默认主类不变，不调用 DEV_ONLY 链路 |
@@ -51,7 +53,7 @@ sequenceDiagram
 
 `.env` 放在仓库根目录。脚本不使用 `source`，也不把文件内容交给 `eval`。只识别 `KEY=VALUE`。空行和以 `#` 开头的行忽略。引号按字面值保留，不按 Shell 引号处理。
 
-文件必须是仅所有者可读写，也就是 `0600`。权限不符时拒绝加载。文件不存在时，改用调用者已经导出的环境变量，仍然检查必需项。
+文件必须是普通文件，权限数值为 `0600`，并且不能带 ACL。符号链接直接拒绝。macOS 使用 `stat -f '%Lp'`，Linux 使用 `stat -c '%a'`。其他系统拒绝加载。文件不存在时，改用调用者已经导出的环境变量，仍然检查必需项。
 
 只加载这些变量：
 
@@ -91,20 +93,25 @@ scripts/run-devonly-chain.sh rerun-failed task123
 
 任务标识沿用现有 Java 限制，只接受 1 到 64 位字母和数字。脚本不重新实现领取、核对或失败重跑规则。
 
-实际进程是：
+实际进程分两步。先执行：
 
 ```bash
-./mvnw -pl app-worker -am spring-boot:run \
-  -Dspring-boot.run.main-class=com.mtx.rdp.worker.devonly.DevOnlyChainMain
+./mvnw -pl app-worker -am -DskipTests install
 ```
 
-重新执行时追加 `-Dspring-boot.run.arguments=rerun-failed <testTaskId>`。这次 Maven 调用只替换本次进程的主类，不修改 `app-worker` 打包配置里的 `WorkerApplication`。
+这一步只构建并安装内部模块，不启动应用。然后再解析 `app-worker` 的运行时类路径，执行：
+
+```bash
+java -cp app-worker/target/classes:<运行时类路径> com.mtx.rdp.worker.devonly.DevOnlyChainMain
+```
+
+重新执行时在主类后追加 `rerun-failed <testTaskId>`。不能使用 `./mvnw -pl app-worker -am spring-boot:run`：该命令会先在根工程执行 `spring-boot:run`。单独对 `app-worker` 执行 `spring-boot:run` 时，POM 里的 `mainClass` 会启动 `WorkerApplication`，命令行里的 `spring-boot.run.main-class` 没有覆盖它。因此脚本改为直接调用 `DevOnlyChainMain`，不修改 `app-worker/pom.xml` 的默认主类。
 
 ## 4. 常见配置错误
 
 | 现象 | 原因 |
 | --- | --- |
-| 拒绝加载 | `.env` 不是 `0600` |
+| 拒绝加载 | `.env` 不是 `0600`、是符号链接、带有 ACL，或当前系统无法判断权限 |
 | 缺少环境变量 | 必需项没有出现在调用者环境或白名单文件中 |
 | 不能使用 root | MySQL 或 Doris 用户名是 root |
 | Doris BE 地址无效 | 缺少逗号分隔的 `主机:端口`，或端口不在 1 到 65535 |
@@ -117,4 +124,4 @@ scripts/run-devonly-chain.sh rerun-failed task123
 
 `MTX_RDP_DEV_DORIS_BE` 仍要由环境管理者确认允许跟随的 BE HTTP 地址。脚本不会从 Company YAML 里挑选地址。本轮没有登录 MySQL 或 Doris，也没有复查账号。
 
-自动化测试使用临时文件和替身进程。`RDP_DEVONLY_ENV_FILE` 与 `RDP_DEVONLY_LAUNCHER` 只用于测试，`.env` 不能设置它们。正常启动不要设置这两个变量。
+自动化测试把真实脚本复制到临时仓库，并用临时 `mvnw` 和 `java` 记录参数。生产脚本不接受替换启动命令或配置文件路径的环境变量。

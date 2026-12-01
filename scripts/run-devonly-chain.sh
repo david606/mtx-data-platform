@@ -3,7 +3,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-ENV_FILE=${RDP_DEVONLY_ENV_FILE:-$ROOT/.env}
+ENV_FILE=$ROOT/.env
 MAIN_CLASS=com.mtx.rdp.worker.devonly.DevOnlyChainMain
 
 usage() {
@@ -96,20 +96,67 @@ assign_if_unset() {
     esac
 }
 
-load_env_file() {
+reject_env_file() {
+    echo "$1" >&2
+    exit 1
+}
+
+assert_private_env_file() {
     file=$1
-    if [ ! -f "$file" ]; then
-        return 0
+    if [ -L "$file" ]; then
+        reject_env_file ".env 不能是符号链接，拒绝加载"
     fi
-    mode=$(ls -l "$file" | awk '{print $1}')
-    mode=${mode%@}
-    case "$mode" in
-        -rw-------) ;;
+    case "$(uname -s)" in
+        Darwin)
+            bits=$(stat -f '%Lp' "$file")
+            ;;
+        Linux)
+            bits=$(stat -c '%a' "$file")
+            ;;
         *)
-            echo ".env 必须仅所有者可读写，拒绝加载" >&2
-            exit 1
+            reject_env_file ".env 权限检查不支持当前系统，拒绝加载"
             ;;
     esac
+    case "$bits" in
+        600|0600) ;;
+        *)
+            reject_env_file ".env 必须仅所有者可读写，拒绝加载"
+            ;;
+    esac
+    case "$(uname -s)" in
+        Darwin)
+            acl_count=$(ls -le "$file" | wc -l | tr -d ' ')
+            if [ "$acl_count" -gt 1 ]; then
+                reject_env_file ".env 带有 ACL，拒绝加载"
+            fi
+            ;;
+        Linux)
+            if command -v getfacl >/dev/null 2>&1; then
+                if getfacl -cp "$file" | grep -E '^(user|group):[^:]|mask::' >/dev/null 2>&1; then
+                    reject_env_file ".env 带有 ACL，拒绝加载"
+                fi
+            else
+                flag=$(ls -ld "$file")
+                flag=${flag%% *}
+                case "$flag" in
+                    *+)
+                        reject_env_file ".env 带有 ACL，拒绝加载"
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+}
+
+load_env_file() {
+    file=$1
+    if [ ! -e "$file" ]; then
+        return 0
+    fi
+    assert_private_env_file "$file"
+    if [ ! -f "$file" ]; then
+        reject_env_file ".env 必须是普通文件，拒绝加载"
+    fi
     while IFS= read -r line || [ -n "$line" ]; do
         line=$(printf '%s' "$line" | tr -d '\r')
         case "$line" in
@@ -279,19 +326,33 @@ case $# in
         ;;
 esac
 
+rerun_task=
+if [ "$#" -eq 2 ]; then
+    rerun_task=$2
+fi
+
 cd "$ROOT"
 echo "DEV_ONLY 手动入口"
 echo "主类: $MAIN_CLASS"
 echo "不启动 WorkerApplication"
 
-if [ "$#" -eq 0 ]; then
-    set -- -pl app-worker -am spring-boot:run "-Dspring-boot.run.main-class=$MAIN_CLASS"
-else
-    set -- -pl app-worker -am spring-boot:run "-Dspring-boot.run.main-class=$MAIN_CLASS" \
-        "-Dspring-boot.run.arguments=rerun-failed $2"
+./mvnw -pl app-worker -am -DskipTests install
+classpath_file=$(mktemp "${TMPDIR:-/tmp}/dev-only-classpath.XXXXXX")
+./mvnw -pl app-worker -DincludeScope=runtime dependency:build-classpath "-Dmdep.outputFile=$classpath_file"
+classpath=$(cat "$classpath_file")
+rm -f "$classpath_file"
+if [ -z "$classpath" ]; then
+    echo "无法解析 app-worker 运行时类路径" >&2
+    exit 1
 fi
 
-if [ -n "${RDP_DEVONLY_LAUNCHER:-}" ]; then
-    exec "$RDP_DEVONLY_LAUNCHER" ./mvnw "$@"
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+    java_bin=$JAVA_HOME/bin/java
+else
+    java_bin=java
 fi
-exec ./mvnw "$@"
+
+if [ -n "$rerun_task" ]; then
+    exec "$java_bin" -cp "app-worker/target/classes:$classpath" "$MAIN_CLASS" rerun-failed "$rerun_task"
+fi
+exec "$java_bin" -cp "app-worker/target/classes:$classpath" "$MAIN_CLASS"
