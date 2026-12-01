@@ -38,6 +38,14 @@ public record OdsStoredRaw(
     }
 
     /**
+     * 每次返回独立副本。构造时已经复制过，调用方不能通过任一数组改写内部正文。
+     */
+    @Override
+    public byte[] payload() {
+        return payload.clone();
+    }
+
+    /**
      * 正文和索引元数据都与已保存行一致。接收时间只比较到毫秒，与 DATETIME(3) 相同。
      */
     public boolean sameBodyAndIndexMetadata(OdsRawMessage message) {

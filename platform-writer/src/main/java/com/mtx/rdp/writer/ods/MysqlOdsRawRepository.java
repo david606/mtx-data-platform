@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
  * 2. 同一条 INSERT 写入正文、长度、格式和 SHA-256。摘要在写入前重算，不一致则不写。
  * 3. 来源系统加来源消息号冲突时不覆盖。正文和索引元数据都一致才返回已有行，否则返回冲突。
  * 4. 插入失败且回滚成功是明确失败。提交或回滚失败是结果未知，之后不再访问该连接。
- * 5. 状态更新只改一行，并且必须匹配调用方给出的当前状态。
+ * 5. 状态更新只改一行，必须匹配当前状态，并且只接受允许的迁移。相同状态不是迁移。
  * </pre>
  */
 public final class MysqlOdsRawRepository implements OdsRawRepository {
@@ -129,8 +129,8 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
 
     @Override
     public OdsStatusResult updateStatus(String ingestionId, OdsIngestionStatus expected, OdsIngestionStatus next) {
-        if (!OdsIngestionId.matches(ingestionId) || expected == null || next == null || expected == next) {
-            return new OdsStatusResult.DefiniteFailure("状态更新参数无效");
+        if (!OdsIngestionId.matches(ingestionId) || expected == null || !expected.allowsTransitionTo(next)) {
+            return new OdsStatusResult.DefiniteFailure("原文状态不允许这样迁移");
         }
         if (closed) {
             return new OdsStatusResult.CommitUnknown("连接已关闭，状态提交结果未知");
@@ -185,6 +185,8 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
                     return new OdsRawReadResult.Found(stored);
                 }
             }
+        } catch (StoredRawIntegrityException exception) {
+            return new OdsRawReadResult.Failed("已保存原文与摘要不一致");
         } catch (SQLException exception) {
             return new OdsRawReadResult.Failed("按摄取身份读取失败");
         } catch (IllegalArgumentException exception) {
@@ -235,6 +237,8 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
                 }
                 return new OdsRawSaveResult.Existing(stored);
             }
+        } catch (StoredRawIntegrityException exception) {
+            return new OdsRawSaveResult.DefiniteFailure("已保存原文与摘要不一致，本次不覆盖");
         } catch (SQLException exception) {
             return new OdsRawSaveResult.CommitUnknown("重复消息读取失败，提交结果未知");
         } catch (IllegalArgumentException exception) {
@@ -266,8 +270,9 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
             throw new SQLException("原文正文或接收时间为空");
         }
         long length = rows.getLong(9);
-        if (length != payload.length || length > Integer.MAX_VALUE) {
-            throw new SQLException("原文长度与正文不一致");
+        String digest = rows.getString(10);
+        if (digest == null || length != payload.length || length > Integer.MAX_VALUE || !sha256(payload).equals(digest)) {
+            throw new StoredRawIntegrityException("原文长度或摘要与正文不一致");
         }
         return new OdsStoredRaw(
                 rows.getString(1),
@@ -354,6 +359,13 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
             throw new IllegalArgumentException("ODS 原文库不被允许");
         }
         return schema;
+    }
+
+    private static final class StoredRawIntegrityException extends SQLException {
+
+        private StoredRawIntegrityException(String message) {
+            super(message);
+        }
     }
 
     private static String requireIdentifier(String value, String message) {

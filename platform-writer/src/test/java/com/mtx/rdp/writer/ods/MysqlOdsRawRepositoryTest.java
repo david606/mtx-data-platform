@@ -114,11 +114,93 @@ class MysqlOdsRawRepositoryTest {
     }
 
     @Test
+    void statusMovesOnlyAlongTheAllowedEdges() {
+        assertEquals(OdsIngestionStatus.INDEXED, move(OdsIngestionStatus.BODY_STORED, OdsIngestionStatus.INDEXED));
+        assertRejected(OdsIngestionStatus.INDEXED, OdsIngestionStatus.INDEX_FAILED);
+        assertRejected(OdsIngestionStatus.INDEXED, OdsIngestionStatus.BODY_STORED);
+        assertRejected(OdsIngestionStatus.INDEXED, OdsIngestionStatus.INDEX_UNKNOWN);
+
+        assertEquals(OdsIngestionStatus.INDEX_FAILED, move(OdsIngestionStatus.BODY_STORED, OdsIngestionStatus.INDEX_FAILED));
+        assertRejected(OdsIngestionStatus.INDEX_FAILED, OdsIngestionStatus.INDEX_FAILED);
+        assertEquals(OdsIngestionStatus.INDEXED, move(OdsIngestionStatus.INDEX_FAILED, OdsIngestionStatus.INDEXED));
+
+        assertEquals(OdsIngestionStatus.INDEX_UNKNOWN, move(OdsIngestionStatus.BODY_STORED, OdsIngestionStatus.INDEX_UNKNOWN));
+        assertRejected(OdsIngestionStatus.INDEX_UNKNOWN, OdsIngestionStatus.INDEX_FAILED);
+        assertRejected(OdsIngestionStatus.INDEX_UNKNOWN, OdsIngestionStatus.INDEXED);
+
+        assertEquals(OdsIngestionStatus.INDEX_FAILED, move(OdsIngestionStatus.BODY_STORED, OdsIngestionStatus.INDEX_FAILED));
+        assertEquals(OdsIngestionStatus.INDEX_UNKNOWN, move(OdsIngestionStatus.INDEX_FAILED, OdsIngestionStatus.INDEX_UNKNOWN));
+    }
+
+    @Test
+    void readChecksDigestAndLengthAndDoesNotReplaceADamagedRow() {
+        Script intact = new Script();
+        MysqlOdsRawRepository intactRepository = repository(intact);
+        OdsRawMessage message = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created");
+        intactRepository.insert(message);
+        OdsStoredRaw found = read(intactRepository, message.ingestionId());
+        assertArrayEquals(message.payload(), found.payload());
+        assertEquals(message.payloadSha256(), found.payloadSha256());
+        assertEquals(message.payloadByteLength(), found.payloadByteLength());
+
+        Script digest = new Script();
+        MysqlOdsRawRepository digestRepository = repository(digest);
+        digestRepository.insert(message);
+        digest.rows.get(0)[10] = "0".repeat(64);
+        assertInstanceOf(OdsRawReadResult.Failed.class, digestRepository.findByIngestionId(message.ingestionId()));
+
+        Script length = new Script();
+        MysqlOdsRawRepository lengthRepository = repository(length);
+        lengthRepository.insert(message);
+        length.rows.get(0)[9] = message.payloadByteLength() + 1L;
+        assertInstanceOf(OdsRawReadResult.Failed.class, lengthRepository.findByIngestionId(message.ingestionId()));
+
+        Script damaged = new Script();
+        MysqlOdsRawRepository damagedRepository = repository(damaged);
+        damagedRepository.insert(message);
+        byte[] body = (byte[]) damaged.rows.get(0)[11];
+        byte[] damagedBody = body.clone();
+        damagedBody[0] = (byte) (damagedBody[0] + 1);
+        damaged.rows.get(0)[11] = damagedBody;
+        OdsRawSaveResult reread = damagedRepository.insert(message);
+
+        assertInstanceOf(OdsRawSaveResult.DefiniteFailure.class, reread);
+        assertEquals(1, damaged.rows.size());
+        assertArrayEquals(damagedBody, (byte[]) damaged.rows.get(0)[11]);
+    }
+
+    @Test
     void rejectsBusinessAndDevOnlySchemas() {
         Script script = new Script();
         assertThrows(IllegalArgumentException.class, () -> new MysqlOdsRawRepository(script.open(), "trade_flow", "ods_raw_message"));
         assertThrows(IllegalArgumentException.class,
                 () -> new MysqlOdsRawRepository(script.open(), "mtx_rdp_dev_only", "ods_raw_message"));
+    }
+
+    private static OdsIngestionStatus move(OdsIngestionStatus expected, OdsIngestionStatus next) {
+        Script script = new Script();
+        MysqlOdsRawRepository repository = repository(script);
+        OdsRawMessage message = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created");
+        repository.insert(message);
+        if (expected != OdsIngestionStatus.BODY_STORED) {
+            assertInstanceOf(OdsStatusResult.Updated.class, repository.updateStatus(
+                    message.ingestionId(), OdsIngestionStatus.BODY_STORED, expected));
+        }
+        assertInstanceOf(OdsStatusResult.Updated.class, repository.updateStatus(message.ingestionId(), expected, next));
+        return read(repository, message.ingestionId()).status();
+    }
+
+    private static void assertRejected(OdsIngestionStatus expected, OdsIngestionStatus next) {
+        Script script = new Script();
+        MysqlOdsRawRepository repository = repository(script);
+        OdsRawMessage message = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created");
+        repository.insert(message);
+        if (expected != OdsIngestionStatus.BODY_STORED) {
+            assertInstanceOf(OdsStatusResult.Updated.class, repository.updateStatus(
+                    message.ingestionId(), OdsIngestionStatus.BODY_STORED, expected));
+        }
+        assertInstanceOf(OdsStatusResult.DefiniteFailure.class, repository.updateStatus(message.ingestionId(), expected, next));
+        assertEquals(expected, read(repository, message.ingestionId()).status());
     }
 
     private static OdsStoredRaw read(MysqlOdsRawRepository repository, String ingestionId) {

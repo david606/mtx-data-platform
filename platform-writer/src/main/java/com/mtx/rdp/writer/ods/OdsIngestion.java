@@ -51,22 +51,22 @@ public final class OdsIngestion {
             return new OdsIngestionResult(OdsIngestionResult.Kind.CONFLICT, conflict.ingestionId(), conflict.detail(), false);
         }
         OdsStoredRaw stored = saved instanceof OdsRawSaveResult.Inserted inserted
-                ? inserted.stored()
-                : ((OdsRawSaveResult.Existing) saved).stored();
+            ? inserted.stored()
+            : ((OdsRawSaveResult.Existing) saved).stored();
         if (saved instanceof OdsRawSaveResult.Existing && !stored.sameBodyAndIndexMetadata(message)) {
             return new OdsIngestionResult(
-                    OdsIngestionResult.Kind.CONFLICT, stored.ingestionId(), "同一个来源消息的索引元数据不一致", false);
+                OdsIngestionResult.Kind.CONFLICT, stored.ingestionId(), "同一个来源消息的索引元数据不一致", false);
         }
         if (stored.status() == OdsIngestionStatus.INDEXED) {
             return new OdsIngestionResult(OdsIngestionResult.Kind.ALREADY_INDEXED, stored.ingestionId(), "索引已经确认", false);
         }
         if (stored.status() == OdsIngestionStatus.INDEX_UNKNOWN) {
             return new OdsIngestionResult(
-                    OdsIngestionResult.Kind.REPLAY_BLOCKED, stored.ingestionId(), "索引结果未知，禁止自动重放", false);
+                OdsIngestionResult.Kind.REPLAY_BLOCKED, stored.ingestionId(), "索引结果未知，禁止自动重放", false);
         }
         if (stored.status() != OdsIngestionStatus.BODY_STORED && stored.status() != OdsIngestionStatus.INDEX_FAILED) {
             return new OdsIngestionResult(
-                    OdsIngestionResult.Kind.CONFLICT, stored.ingestionId(), "原文状态不能发布索引", false);
+                OdsIngestionResult.Kind.CONFLICT, stored.ingestionId(), "原文状态不能发布索引", false);
         }
         return publish(stored);
     }
@@ -81,50 +81,53 @@ public final class OdsIngestion {
             return recordKnownSuccess(stored);
         }
         if (outcome instanceof DorisWriteOutcome.Failed failed) {
+            if (stored.status() == OdsIngestionStatus.INDEX_FAILED) {
+                return new OdsIngestionResult(
+                    OdsIngestionResult.Kind.INDEX_FAILED, stored.ingestionId(), failed.detail(), true);
+            }
             return recordStatus(stored, OdsIngestionStatus.INDEX_FAILED, OdsIngestionResult.Kind.INDEX_FAILED, failed.detail());
         }
         String detail = outcome instanceof DorisWriteOutcome.Unknown unknown
-                ? unknown.detail()
-                : ((DorisWriteOutcome.Partial) outcome).detail();
+            ? unknown.detail()
+            : ((DorisWriteOutcome.Partial) outcome).detail();
         return recordStatus(stored, OdsIngestionStatus.INDEX_UNKNOWN, OdsIngestionResult.Kind.INDEX_UNKNOWN, detail);
     }
 
     private OdsIngestionResult recordKnownSuccess(OdsStoredRaw stored) {
         OdsStatusResult updated = repository.updateStatus(
-                stored.ingestionId(), stored.status(), OdsIngestionStatus.INDEXED);
+            stored.ingestionId(), stored.status(), OdsIngestionStatus.INDEXED);
         if (updated instanceof OdsStatusResult.Updated) {
             return new OdsIngestionResult(OdsIngestionResult.Kind.INDEXED, stored.ingestionId(), "索引已写入", true);
         }
         if (updated instanceof OdsStatusResult.CommitUnknown) {
             return new OdsIngestionResult(
-                    OdsIngestionResult.Kind.STATUS_UNKNOWN,
-                    stored.ingestionId(),
-                    "索引已写入，但状态提交结果未知，本次不再发布",
-                    true);
-        }
-        OdsStatusResult blocked = repository.updateStatus(
-                stored.ingestionId(), stored.status(), OdsIngestionStatus.INDEX_UNKNOWN);
-        if (blocked instanceof OdsStatusResult.Updated) {
-            return new OdsIngestionResult(
-                    OdsIngestionResult.Kind.REPLAY_BLOCKED,
-                    stored.ingestionId(),
-                    "索引已写入，状态未能记为已确认，已禁止自动重放",
-                    true);
-        }
-        return new OdsIngestionResult(
                 OdsIngestionResult.Kind.STATUS_UNKNOWN,
                 stored.ingestionId(),
-                "索引已写入，状态未能禁止自动重放",
+                "索引已写入，但状态提交结果未知，本次不再发布",
                 true);
+        }
+        OdsStatusResult blocked = repository.updateStatus(stored.ingestionId(), stored.status(), OdsIngestionStatus.INDEX_UNKNOWN);
+        if (blocked instanceof OdsStatusResult.Updated) {
+            return new OdsIngestionResult(
+                OdsIngestionResult.Kind.REPLAY_BLOCKED,
+                stored.ingestionId(),
+                "索引已写入，状态未能记为已确认，已禁止自动重放",
+                true);
+        }
+        return new OdsIngestionResult(
+            OdsIngestionResult.Kind.STATUS_UNKNOWN,
+            stored.ingestionId(),
+            "索引已写入，状态未能禁止自动重放",
+            true);
     }
 
     private OdsIngestionResult recordStatus(
-            OdsStoredRaw stored, OdsIngestionStatus next, OdsIngestionResult.Kind kind, String detail) {
+        OdsStoredRaw stored, OdsIngestionStatus next, OdsIngestionResult.Kind kind, String detail) {
         OdsStatusResult updated = repository.updateStatus(stored.ingestionId(), stored.status(), next);
         if (updated instanceof OdsStatusResult.Updated) {
             return new OdsIngestionResult(kind, stored.ingestionId(), detail, true);
         }
         return new OdsIngestionResult(
-                OdsIngestionResult.Kind.STATUS_UNKNOWN, stored.ingestionId(), "索引结果未能写回原文状态", true);
+            OdsIngestionResult.Kind.STATUS_UNKNOWN, stored.ingestionId(), "索引结果未能写回原文状态", true);
     }
 }

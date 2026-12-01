@@ -158,6 +158,32 @@ class OdsIngestionTest {
     }
 
     @Test
+    void consecutiveDefiniteFailuresStayFailedAndStillAllowTheSameIdentity() {
+        MemoryRepository repository = new MemoryRepository();
+        List<String> labels = new ArrayList<>();
+        OdsIngestion ingestion = new OdsIngestion(repository, record -> {
+            labels.add(record.ingestionId());
+            if (labels.size() < 4) {
+                return DorisWriteOutcome.failed(record.ingestionId(), "Doris 拒绝了本次写入");
+            }
+            return DorisWriteOutcome.succeeded(record.ingestionId(), 1);
+        });
+        OdsRawMessage first = message("alpha".getBytes(StandardCharsets.UTF_8));
+
+        OdsIngestionResult second = ingestion.accept(first);
+        OdsIngestionResult third = ingestion.accept(first);
+        OdsIngestionResult fourth = ingestion.accept(first);
+        OdsIngestionResult recovered = ingestion.accept(first);
+
+        assertEquals(OdsIngestionResult.Kind.INDEX_FAILED, second.kind());
+        assertEquals(OdsIngestionResult.Kind.INDEX_FAILED, third.kind());
+        assertEquals(OdsIngestionResult.Kind.INDEX_FAILED, fourth.kind());
+        assertEquals(OdsIngestionResult.Kind.INDEXED, recovered.kind());
+        assertEquals(List.of(first.ingestionId(), first.ingestionId(), first.ingestionId(), first.ingestionId()), labels);
+        assertEquals(OdsIngestionStatus.INDEXED, repository.only().status());
+    }
+
+    @Test
     void statusUpdateFailureAfterSuccessDoesNotReplay() {
         MemoryRepository repository = new MemoryRepository();
         repository.failNextIndexedUpdate = true;
@@ -245,6 +271,9 @@ class OdsIngestionTest {
 
         @Override
         public OdsStatusResult updateStatus(String ingestionId, OdsIngestionStatus expected, OdsIngestionStatus next) {
+            if (expected == null || !expected.allowsTransitionTo(next)) {
+                return new OdsStatusResult.DefiniteFailure("原文状态不允许这样迁移");
+            }
             if (next == OdsIngestionStatus.INDEXED && failNextIndexedUpdate) {
                 failNextIndexedUpdate = false;
                 return new OdsStatusResult.DefiniteFailure("状态更新失败");

@@ -49,6 +49,7 @@ sequenceDiagram
         Kafka->>Doris: 用已保存行和同一个 ingestion_id 写索引 [修改]
         Doris->>FE: 一次 Stream Load，不含正文
         Doris-->>MySQL: 写回 INDEXED、INDEX_FAILED 或 INDEX_UNKNOWN
+        Note over MySQL: 已经是 INDEX_FAILED 时，再次明确失败不更新状态
         Note over MySQL: 已知成功但状态未能记为 INDEXED 时，改为 INDEX_UNKNOWN，禁止下一次自动发布
     end
 ```
@@ -91,11 +92,27 @@ sequenceDiagram
 - 已是 `INDEXED`：不再调用 Doris。
 - 已是 `INDEX_UNKNOWN`：禁止自动重放，包括不换新身份重放。
 - 是 `BODY_STORED` 或 `INDEX_FAILED`：只沿用原来的 `ingestion_id` 发布。索引字段来自 MySQL 已保存行，不来自本次 Kafka 消息。
+- 已经是 `INDEX_FAILED` 时再次明确失败：不把状态更新成它自己，直接返回 `INDEX_FAILED`。这是状态保持，不是未知结果。之后仍可用同一个身份重试。
 - 正文摘要不一致：冲突，不覆盖，不调用 Doris。
+
+允许的状态迁移只有：
+
+| 当前状态 | 可以迁到 |
+| --- | --- |
+| `BODY_STORED` | `INDEXED`、`INDEX_FAILED`、`INDEX_UNKNOWN` |
+| `INDEX_FAILED` | `INDEXED`、`INDEX_UNKNOWN` |
+| `INDEXED` | 不能迁移 |
+| `INDEX_UNKNOWN` | 不能迁移，也不能恢复成可重试状态 |
+
+更新仍带当前状态条件。非法迁移直接拒绝，不改行。`INDEXED` 不能改回 `BODY_STORED` 或 `INDEX_FAILED`。
+
+`OdsStoredRaw.payload()` 每次返回新的字节副本。构造时也会复制。改构造参数或改返回数组，都不会改到对象内部正文。
+
+按 `ingestion_id` 读取和重复消息回读都会重算 SHA-256，并核对正文长度、记录长度和记录摘要。任一不一致就返回读取失败或明确的不覆盖失败，不返回有效原文，也不自动覆盖或重新插入。
 
 MySQL 重复键只认错误码 1062 和 1586。其他 `SQLState 23000`，例如外键冲突，是明确写入失败，不读成已有行。
 
-Doris 明确失败时正文保留，状态改为 `INDEX_FAILED`，以后只允许用原身份重试。结果未知或部分成功改为 `INDEX_UNKNOWN`。索引已经成功但状态更新没有改到行时，再把状态写成 `INDEX_UNKNOWN`，下一次投递不再发布。状态提交结果未知时，本次调用不再发布第二次；如果那次提交实际没有生效，行仍可能停留在 `BODY_STORED`，另一次连接上的投递还会发布同一个 `ingestion_id`。这是已知限制。
+第一次 Doris 明确失败时正文保留，状态从 `BODY_STORED` 改为 `INDEX_FAILED`，以后只允许用原身份重试。连续明确失败保持 `INDEX_FAILED`。结果未知或部分成功改为 `INDEX_UNKNOWN`。索引已经成功但状态更新没有改到行时，再把状态写成 `INDEX_UNKNOWN`，下一次投递不再发布。状态提交结果未知时，本次调用不再发布第二次；如果那次提交实际没有生效，行仍可能停留在 `BODY_STORED`，另一次连接上的投递还会发布同一个 `ingestion_id`。这是已知限制。
 
 两个 Worker 同时看到同一条来源消息时，唯一键能挡住第二次正文插入，但不能挡住两次已经读到 `BODY_STORED` 或 `INDEX_FAILED` 的 Stream Load。本实现没有分布式锁，也不用 JVM 锁代替它。后到的同标签加载会按既有分类变成结果未知，再进入 `INDEX_UNKNOWN`。这不能写成恰好一次。
 
@@ -213,13 +230,13 @@ GRANT LOAD_PRIV ON mtx_rdp.ods_raw_message_index TO 'mtx_rdp_ods_index'@'192.168
 
 | 类别 | 结果 |
 | --- | --- |
-| 模型与 JDBC 仓库 | `OdsRawMessageTest`、`MysqlOdsRawRepositoryTest`。覆盖完整正文、UTF-8、SHA-256、相同元数据重复、元数据冲突、正文冲突、明确失败、提交未知，以及 `SQLState 23000` 但不是 1062 的完整性冲突。使用脚本化 JDBC，没有连接 Company MySQL |
-| 摄取编排 | `OdsIngestionTest`。MySQL 失败和提交未知不发布。相同正文下门店、事件号、消息类型或接收时间不同返回冲突且不发布。已索引、索引失败、结果未知和部分成功都沿用原身份。明确失败后的下一次仍用已保存元数据。成功后的状态更新失败会改成禁止重放，下一次不再发布 |
+| 模型与 JDBC 仓库 | `OdsRawMessageTest` 2 个，`OdsStoredRawTest` 2 个，`MysqlOdsRawRepositoryTest` 8 个。覆盖完整正文、UTF-8、SHA-256、相同元数据重复、元数据冲突、正文冲突、明确失败、提交未知，以及 `SQLState 23000` 但不是 1062 的完整性冲突。另覆盖允许和非法状态迁移、正文副本隔离、摘要或长度不符时的读取失败，以及损坏行不被重复消息覆盖。使用脚本化 JDBC，没有连接 Company MySQL |
+| 摄取编排 | `OdsIngestionTest` 8 个。MySQL 失败和提交未知不发布。相同正文下门店、事件号、消息类型或接收时间不同返回冲突且不发布。已索引、索引失败、结果未知和部分成功都沿用原身份。连续三次明确失败都返回 `INDEX_FAILED`，第四次仍用同一身份写成 `INDEXED`。成功后的状态更新失败会改成禁止重放，下一次不再发布 |
 | 本地 Doris HTTP | `DorisOdsIndexWriterTest` 2 个，外加既有 `DorisStructuredRecordWriterTest` 15 个。索引请求不含正文，Publish Timeout 禁止重放 |
 | Kafka 重复消费 | `OdsKafkaIngestionTest` 3 个。同一消息两次 `pollOnce` 只产生一次索引请求，`commitSync` 与 `commitAsync` 次数为 0。无效消息不入库。开关关闭不创建 Bean |
 | Company Doris 实写 | 未执行。既有验收测试继续跳过 |
 
-`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 27，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 93，platform-pipeline 18，app-admin 29，app-worker 165 跳过 2。合计 389，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris 验收。本轮新增的一致性测试都在这 389 个里面，没有连接 Company 数据库。
+`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 29，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 96，platform-pipeline 18，app-admin 29，app-worker 165 跳过 2。合计 394，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris 验收。没有连接 Company 数据库，也没有把 Company 实写标成完成。
 
 ## 8. 已知限制与后续恢复
 
