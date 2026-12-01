@@ -16,7 +16,7 @@ import org.springframework.core.env.MapPropertySource;
  * 显式本地回退开关
  * <pre>
  * 1. 跑在配置导入之前，只读取命令行、环境变量和系统属性中的 Profile。
- * 2. 回退变量为 true 且 Profile 恰好是 company 或 local 时，关闭 Nacos，并写入专用生效属性源。
+ * 2. local 未打开回退时直接拒绝。回退变量为 true 且 Profile 恰好是 company 或 local 时，关闭 Nacos。
  * 3. 已给出其他 Profile 时直接失败，避免连接失败后再使用本地 YAML。
  * </pre>
  */
@@ -31,10 +31,11 @@ public class NacosLocalFallbackEnvironmentPostProcessor implements EnvironmentPo
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        String profileProperty = environment.getProperty("spring.profiles.active");
+        RuntimeEnvironment.requireExplicitLocalFallback(profileProperty);
         if (!RuntimeEnvironment.localFallbackRequested()) {
             return;
         }
-        String profileProperty = environment.getProperty("spring.profiles.active");
         if (RuntimeEnvironment.singleWorkstationProfile(profileProperty)) {
             environment.getPropertySources().addFirst(new MapPropertySource(
                     NacosConfigNames.LOCAL_FALLBACK_SOURCE,

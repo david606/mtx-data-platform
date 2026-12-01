@@ -41,7 +41,8 @@ class NacosLocalFallbackTest {
     @Test
     void localWithoutFallbackDoesNotStartFromLocalYaml() {
         PlatformConfigurationException failure = rootFailure(join("--spring.profiles.active=local", devArgs()));
-        assertTrue(failure.getMessage().contains("不一致"));
+        assertEquals(RuntimeEnvironment.LOCAL_ISOLATION_REQUIRED, failure.getMessage());
+        assertFalse(failure.getMessage().contains("192.168.1.50"));
     }
 
     @Test

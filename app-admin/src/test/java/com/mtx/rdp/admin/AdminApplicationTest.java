@@ -46,6 +46,9 @@ class AdminApplicationTest {
         assertEquals("admin", environment.getProperty("mtx.rdp.role"));
         assertEquals(Status.UP, healthEndpoint.health().getStatus());
         assertEquals("COMPANY", devInfrastructure.getPlacement());
+        assertEquals("192.168.1.50", devInfrastructure.getMysql().getHost());
+        assertEquals("192.168.1.51:9092", devInfrastructure.getKafka().getBootstrapServers());
+        assertEquals("192.168.1.50:8040,192.168.1.51:8040", devInfrastructure.getDoris().getBeAllowlist());
         assertFalse(devInfrastructure.getMysql().getHost().isBlank());
         assertTrue(devInfrastructure.getMysql().getPort() > 0);
         assertFalse(devInfrastructure.getKafka().getBootstrapServers().isBlank());

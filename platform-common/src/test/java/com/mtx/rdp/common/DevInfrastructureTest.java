@@ -39,6 +39,26 @@ class DevInfrastructureTest {
     }
 
     @Test
+    void localAcceptsLoopbackAndRejectsCompanyAddresses() {
+        DevInfrastructure local = configured("127.0.0.1", 3306, "127.0.0.1:9092");
+        local.setPlacement("LOCAL");
+        local.requireFor(DevelopmentPlacement.LOCAL);
+        assertEquals("127.0.0.1:8040", local.getDoris().getBeAllowlist());
+
+        DevInfrastructure companyHost = configured("127.0.0.1", 3306, "127.0.0.1:9092");
+        companyHost.setPlacement("LOCAL");
+        companyHost.getMysql().setHost("192.168.1.50");
+        assertEquals("local 的 MySQL 只能使用 127.0.0.1", assertThrows(PlatformConfigurationException.class,
+                () -> companyHost.requireFor(DevelopmentPlacement.LOCAL)).getMessage());
+
+        DevInfrastructure companyBe = configured("127.0.0.1", 3306, "127.0.0.1:9092");
+        companyBe.setPlacement("LOCAL");
+        companyBe.getDoris().setBeAllowlist("127.0.0.1:8040,192.168.1.52:8040");
+        assertEquals("local 的 Doris BE 只能使用 127.0.0.1", assertThrows(PlatformConfigurationException.class,
+                () -> companyBe.requireFor(DevelopmentPlacement.LOCAL)).getMessage());
+    }
+
+    @Test
     void blankHostAndInvalidPortAreRejected() {
         DevInfrastructure blankHost = configured("db.internal", 3306, "db.internal:9092");
         blankHost.getMysql().setHost(" ");

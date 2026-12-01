@@ -2,6 +2,7 @@ package com.mtx.rdp.admin;
 
 import com.mtx.rdp.common.ApplicationRole;
 import com.mtx.rdp.common.DevelopmentPlacement;
+import com.mtx.rdp.common.LocalAddressGuard;
 import com.mtx.rdp.common.DevelopmentProfile;
 import com.mtx.rdp.common.PlatformConfigurationException;
 import com.mtx.rdp.common.RuntimeEnvironment;
@@ -80,6 +81,7 @@ public class AdminProcessStartup implements ApplicationRunner {
 
         DevelopmentPlacement placement = DevelopmentProfile.requireSingle(profiles);
         devInfrastructure.requireFor(placement);
+        LocalAddressGuard.requireLocalProcess(placement, environment::getProperty);
         Status status = healthEndpoint.health().getStatus();
 
         if (!Status.UP.equals(status)) {

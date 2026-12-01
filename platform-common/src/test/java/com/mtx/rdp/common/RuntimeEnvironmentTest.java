@@ -44,6 +44,34 @@ class RuntimeEnvironmentTest {
     }
 
     @Test
+    void localRequiresExplicitFallbackAndCompanyDoesNot() {
+        String previous = System.getProperty(RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE);
+        System.clearProperty(RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE);
+        try {
+            if (System.getenv(RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE) == null) {
+                PlatformConfigurationException failure = assertThrows(
+                        PlatformConfigurationException.class,
+                        () -> RuntimeEnvironment.requireExplicitLocalFallback("local"));
+                assertEquals(RuntimeEnvironment.LOCAL_ISOLATION_REQUIRED, failure.getMessage());
+            }
+            RuntimeEnvironment.requireExplicitLocalFallback("company");
+            RuntimeEnvironment.requireExplicitLocalFallback("company,local");
+            RuntimeEnvironment.requireExplicitLocalFallback(" ");
+            System.setProperty(RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE, "true");
+            RuntimeEnvironment.requireExplicitLocalFallback("local");
+            assertTrue(RuntimeEnvironment.exactlyLocal("local"));
+            assertFalse(RuntimeEnvironment.exactlyLocal("company"));
+            assertFalse(RuntimeEnvironment.exactlyLocal("local,company"));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE);
+            } else {
+                System.setProperty(RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE, previous);
+            }
+        }
+    }
+
+    @Test
     void rejectsMixedProfiles() {
         assertThrows(PlatformConfigurationException.class,
                 () -> RuntimeEnvironment.requiredNamespace(List.of("development", "company")));

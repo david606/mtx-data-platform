@@ -36,7 +36,7 @@ class StartupChecklistTest {
 
     @Test
     void rejectsCompanyAndLocalTogether() {
-        assertThrows(
+        PlatformConfigurationException exception = assertThrows(
                 PlatformConfigurationException.class,
                 () -> StartupChecklist.check(
                         "mtx-rdp-admin",
@@ -44,6 +44,7 @@ class StartupChecklistTest {
                         "admin",
                         ApplicationRole.ADMIN,
                         List.of("company", "local")));
+        assertEquals("不能同时激活 company 和 local", exception.getMessage());
     }
 
     @Test

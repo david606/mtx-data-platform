@@ -1,5 +1,7 @@
 package com.mtx.rdp.worker.devonly;
 
+import com.mtx.rdp.common.LocalAddressGuard;
+import com.mtx.rdp.common.PlatformConfigurationException;
 import com.mtx.rdp.writer.devonly.DorisBeEndpoint;
 
 import java.util.ArrayList;
@@ -28,6 +30,8 @@ public record DevOnlyChainSettings(
     public static final String MYSQL_PASSWORD = "MTX_RDP_DEV_MYSQL_PASSWORD";
     public static final String DORIS_USER = "MTX_RDP_DEV_DORIS_USER";
     public static final String DORIS_PASSWORD = "MTX_RDP_DEV_DORIS_PASSWORD";
+    public static final String PLACEMENT = "MTX_RDP_DEV_PLACEMENT";
+    public static final String LOCAL_PLACEMENT = "LOCAL";
 
     public DevOnlyChainSettings {
         mysqlDatabase = DevOnlyDatabaseName.require(mysqlDatabase);
@@ -57,20 +61,38 @@ public record DevOnlyChainSettings(
         if (!missing.isEmpty()) {
             throw new IllegalArgumentException("缺少环境变量: " + String.join(", ", missing));
         }
+        String kafkaBootstrap = required(environment, "MTX_RDP_DEV_KAFKA_BOOTSTRAP");
+        String mysqlHost = required(environment, "MTX_RDP_DEV_MYSQL_HOST");
+        String dorisHost = required(environment, "MTX_RDP_DEV_DORIS_HOST");
+        String dorisBe = required(environment, "MTX_RDP_DEV_DORIS_BE");
+        if (LOCAL_PLACEMENT.equals(environment.get(PLACEMENT))) {
+            requireLocalAddress("MySQL", () -> LocalAddressGuard.requireHost("MySQL", mysqlHost));
+            requireLocalAddress("Kafka", () -> LocalAddressGuard.requireBootstrap("Kafka", kafkaBootstrap));
+            requireLocalAddress("Doris FE", () -> LocalAddressGuard.requireHost("Doris FE", dorisHost));
+            requireLocalAddress("Doris BE", () -> LocalAddressGuard.requireAllowlist("Doris BE", dorisBe));
+        }
         return new DevOnlyChainSettings(
-            required(environment, "MTX_RDP_DEV_KAFKA_BOOTSTRAP"),
-            required(environment, "MTX_RDP_DEV_MYSQL_HOST"),
+            kafkaBootstrap,
+            mysqlHost,
             integer(environment, "MTX_RDP_DEV_MYSQL_PORT"),
             value(environment, "MTX_RDP_DEV_MYSQL_DATABASE", "mtx_rdp_dev_only"),
             environment.get(MYSQL_USER),
             environment.get(MYSQL_PASSWORD),
-            required(environment, "MTX_RDP_DEV_DORIS_HOST"),
+            dorisHost,
             integer(environment, "MTX_RDP_DEV_DORIS_HTTP_PORT"),
             integer(environment, "MTX_RDP_DEV_DORIS_QUERY_PORT"),
             value(environment, "MTX_RDP_DEV_DORIS_DATABASE", "mtx_rdp_dev_only"),
             environment.get(DORIS_USER),
             environment.get(DORIS_PASSWORD),
-            beTargets(required(environment, "MTX_RDP_DEV_DORIS_BE")));
+            beTargets(dorisBe));
+    }
+
+    private static void requireLocalAddress(String name, Runnable check) {
+        try {
+            check.run();
+        } catch (PlatformConfigurationException exception) {
+            throw new IllegalArgumentException("local 的 " + name + " 只能使用 127.0.0.1", exception);
+        }
     }
 
     private static void addIfBlank(List<String> missing, Map<String, String> environment, String name) {

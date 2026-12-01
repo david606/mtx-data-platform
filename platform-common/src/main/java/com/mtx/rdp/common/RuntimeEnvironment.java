@@ -6,7 +6,8 @@ import java.util.List;
  * Profile 与 Nacos Namespace
  * <pre>
  * 1. development、company、local 对应 mtx-rdp-development，test 与 production 各自对应独立 Namespace。
- * 2. company 与 local 默认仍要连接 Nacos，只有显式回退变量为 true 才允许跳过。
+ * 2. company 默认仍要连接 Nacos，只有显式回退变量为 true 才允许跳过。
+ *    local 必须显式打开同一回退变量，否则直接拒绝，不连接 Nacos，也不改用 company。
  * 3. 回退开关不从 YAML 读取。
  * </pre>
  */
@@ -33,6 +34,9 @@ public final class RuntimeEnvironment {
      */
     public static final String LOCAL_FALLBACK_VARIABLE = "MTX_RDP_CONFIG_LOCAL_FALLBACK";
 
+    public static final String LOCAL_ISOLATION_REQUIRED =
+            "local 必须显式设置 MTX_RDP_CONFIG_LOCAL_FALLBACK=true，拒绝连接 Nacos";
+
     private RuntimeEnvironment() {
     }
 
@@ -46,6 +50,32 @@ public final class RuntimeEnvironment {
             return "true".equals(fromEnvironment);
         }
         return "true".equals(System.getProperty(LOCAL_FALLBACK_VARIABLE));
+    }
+
+    /**
+     * local 未显式打开回退时拒绝启动。company 与其他 Profile 不在这里改变。
+     */
+    public static void requireExplicitLocalFallback(String profileProperty) {
+        if (exactlyLocal(profileProperty) && !localFallbackRequested()) {
+            throw new PlatformConfigurationException(LOCAL_ISOLATION_REQUIRED);
+        }
+    }
+
+    /**
+     * 属性值恰好只有 local。company、多个 Profile 和空白都不是。
+     */
+    public static boolean exactlyLocal(String profileProperty) {
+        if (!singleWorkstationProfile(profileProperty)) {
+            return false;
+        }
+        String[] parts = profileProperty.split(",");
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                return PROFILE_LOCAL.equals(trimmed);
+            }
+        }
+        return false;
     }
 
     /**

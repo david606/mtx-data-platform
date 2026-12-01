@@ -178,6 +178,125 @@ class DevOnlyChainLaunchScriptTest {
         assertFalse(missingId.launched);
     }
 
+    @Test
+    void localModeUsesEnvLocalAndIgnoresCompanyEnv() throws Exception {
+        Path sentinel = directory.resolve("local-sentinel");
+        Launch launch = runLocal(localEnv(sentinel), validEnv(directory.resolve("company-sentinel")), Map.of());
+
+        assertEquals(0, launch.exitCode, launch.output);
+        assertTrue(launch.launched);
+        assertEquals("127.0.0.1", launch.env.get("MTX_RDP_DEV_MYSQL_HOST"));
+        assertEquals("127.0.0.1:8040", launch.env.get("MTX_RDP_DEV_DORIS_BE"));
+        assertEquals("LOCAL", launch.env.get("MTX_RDP_DEV_PLACEMENT"));
+        assertFalse(launch.env.get("MTX_RDP_DEV_DORIS_HOST").contains("192.0.2."));
+        assertTrue(launch.output.contains("配置文件: .env.local"));
+        assertNoSecrets(launch.output);
+    }
+
+    @Test
+    void localModeDoesNotFallBackToCompanyFile() throws Exception {
+        Launch launch = runLocal(null, validEnv(directory.resolve("company-sentinel")), Map.of());
+
+        assertEquals(1, launch.exitCode);
+        assertFalse(launch.launched);
+        assertTrue(launch.output.contains("缺少 .env.local，拒绝读取 .env"));
+        assertNoSecrets(launch.output);
+    }
+
+    @Test
+    void localModeRejectsCompanyBackendAndCallerOverride() throws Exception {
+        Path sentinel = directory.resolve("be-sentinel");
+        String companyBackend = localEnv(sentinel).replace("MTX_RDP_DEV_DORIS_BE=127.0.0.1:8040\n",
+                "MTX_RDP_DEV_DORIS_BE=192.0.2.20:8040\n");
+        Launch backend = runLocal(companyBackend, null, Map.of());
+        assertEquals(1, backend.exitCode);
+        assertFalse(backend.launched);
+        assertTrue(backend.output.contains("local 的 Doris BE 只能使用 127.0.0.1"));
+
+        Launch caller = runLocal(localEnv(directory.resolve("caller-sentinel")), null,
+                Map.of("MTX_RDP_DEV_MYSQL_HOST", "192.0.2.10"));
+        assertEquals(1, caller.exitCode);
+        assertFalse(caller.launched);
+        assertTrue(caller.output.contains("local 的 MySQL 只能使用 127.0.0.1"));
+        assertNoSecrets(backend.output);
+        assertNoSecrets(caller.output);
+    }
+
+    private Launch runLocal(String localBody, String companyBody, Map<String, String> caller, String... args)
+            throws Exception {
+        Path workspace = Files.createTempDirectory(directory, "local-repo");
+        Path recordDir = workspace.resolve("record");
+        Files.createDirectories(recordDir);
+        Files.createDirectories(workspace.resolve("scripts"));
+        Files.copy(script(), workspace.resolve("scripts/run-devonly-chain.sh"), StandardCopyOption.REPLACE_EXISTING);
+        if (companyBody != null) {
+            writePrivate(workspace.resolve(".env"), companyBody);
+        }
+        if (localBody != null) {
+            writePrivate(workspace.resolve(".env.local"), localBody);
+        }
+        Path mvnw = workspace.resolve("mvnw");
+        Files.writeString(mvnw, """
+            #!/bin/sh
+            printf '%%s\\n' "$*" >> "%s"
+            for arg in "$@"; do
+              case "$arg" in
+                -Dmdep.outputFile=*)
+                  printf 'recorded.jar' > "${arg#-Dmdep.outputFile=}"
+                  ;;
+              esac
+            done
+            exit 0
+            """.formatted(recordDir.resolve("mvnw.txt")));
+        Files.setPosixFilePermissions(mvnw, executable());
+        Path javaHome = workspace.resolve("java-home");
+        Path javaBin = javaHome.resolve("bin");
+        Files.createDirectories(javaBin);
+        Files.writeString(javaBin.resolve("java"), """
+            #!/bin/sh
+            printf '%%s\\n' "$@" > "%s"
+            env > "%s"
+            exit 0
+            """.formatted(recordDir.resolve("java.txt"), recordDir.resolve("env.txt")));
+        Files.setPosixFilePermissions(javaBin.resolve("java"), executable());
+        Path stdout = workspace.resolve("stdout.txt");
+        Path stderr = workspace.resolve("stderr.txt");
+        ArrayList<String> command = new ArrayList<>();
+        command.add("sh");
+        command.add(workspace.resolve("scripts/run-devonly-chain.sh").toString());
+        command.add("local");
+        command.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        Map<String, String> environment = builder.environment();
+        environment.keySet().removeIf(name -> name.startsWith("MTX_RDP_"));
+        environment.put("JAVA_HOME", javaHome.toString());
+        environment.putAll(caller);
+        builder.redirectOutput(stdout.toFile());
+        builder.redirectError(stderr.toFile());
+        Process process = builder.start();
+        assertTrue(process.waitFor(15, TimeUnit.SECONDS), "启动脚本没有在限时内结束");
+        String output = Files.readString(stdout) + Files.readString(stderr);
+        Path javaFile = recordDir.resolve("java.txt");
+        Path envDump = recordDir.resolve("env.txt");
+        Path mvnwFile = recordDir.resolve("mvnw.txt");
+        List<String> javaArgs = Files.exists(javaFile) ? Files.readAllLines(javaFile) : List.of();
+        Map<String, String> recordedEnv = Files.exists(envDump) ? parseEnv(envDump) : Map.of();
+        String mvnwLog = Files.exists(mvnwFile) ? Files.readString(mvnwFile) : "";
+        return new Launch(process.exitValue(), Files.exists(javaFile), javaArgs, recordedEnv, mvnwLog, output);
+    }
+
+    private static void writePrivate(Path file, String body) throws IOException {
+        Files.writeString(file, body);
+        Files.setPosixFilePermissions(file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+    }
+
+    private static String localEnv(Path sentinel) {
+        return validEnv(sentinel)
+                .replace("MTX_RDP_DEV_DORIS_BE=192.0.2.20:8040, 192.0.2.21:8040\n",
+                        "MTX_RDP_DEV_DORIS_BE=127.0.0.1:8040\n")
+                .replace("192.0.2.10", "127.0.0.1");
+    }
+
     private static String validEnv(Path sentinel) {
         return """
             # comment

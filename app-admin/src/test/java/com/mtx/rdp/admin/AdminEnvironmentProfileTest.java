@@ -28,6 +28,58 @@ class AdminEnvironmentProfileTest {
     }
 
     @Test
+    void companyAndLocalTogetherAreRejected() {
+        String previous = System.getProperty(com.mtx.rdp.common.RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE);
+        System.clearProperty(com.mtx.rdp.common.RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE);
+        try {
+            PlatformConfigurationException exception = rootConfigurationFailure(
+                    "--spring.profiles.active=company,local",
+                    "--mtx.rdp.dev.mysql.username=dev_only_user",
+                    "--mtx.rdp.dev.mysql.password=invalid-example",
+                    "--mtx.rdp.dev.doris.username=dev_only_user",
+                    "--mtx.rdp.dev.doris.password=invalid-example");
+            assertEquals("不能同时激活 company 和 local", exception.getMessage());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(com.mtx.rdp.common.RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE);
+            } else {
+                System.setProperty(com.mtx.rdp.common.RuntimeEnvironment.LOCAL_FALLBACK_VARIABLE, previous);
+            }
+        }
+    }
+
+    @Test
+    void localRejectsCompanyHostAndCompanyBackend() {
+        PlatformConfigurationException host = rootConfigurationFailure(
+                "--spring.profiles.active=local",
+                "--mtx.rdp.dev.mysql.username=dev_only_user",
+                "--mtx.rdp.dev.mysql.password=invalid-example",
+                "--mtx.rdp.dev.doris.username=dev_only_user",
+                "--mtx.rdp.dev.doris.password=invalid-example",
+                "--mtx.rdp.dev.mysql.host=192.168.1.50");
+        assertEquals("local 的 MySQL 只能使用 127.0.0.1", host.getMessage());
+        assertFalse(host.getMessage().contains("invalid-example"));
+
+        PlatformConfigurationException backend = rootConfigurationFailure(
+                "--spring.profiles.active=local",
+                "--mtx.rdp.dev.mysql.username=dev_only_user",
+                "--mtx.rdp.dev.mysql.password=invalid-example",
+                "--mtx.rdp.dev.doris.username=dev_only_user",
+                "--mtx.rdp.dev.doris.password=invalid-example",
+                "--mtx.rdp.dev.doris.be-allowlist=127.0.0.1:8040,192.168.1.52:8040");
+        assertEquals("local 的 Doris BE 只能使用 127.0.0.1", backend.getMessage());
+
+        PlatformConfigurationException ods = rootConfigurationFailure(
+                "--spring.profiles.active=local",
+                "--mtx.rdp.dev.mysql.username=dev_only_user",
+                "--mtx.rdp.dev.mysql.password=invalid-example",
+                "--mtx.rdp.dev.doris.username=dev_only_user",
+                "--mtx.rdp.dev.doris.password=invalid-example",
+                "--mtx.rdp.ods.ingestion.doris-be-allowlist=192.168.1.50:8040");
+        assertEquals("local 的 ODS Doris BE 只能使用 127.0.0.1", ods.getMessage());
+    }
+
+    @Test
     void missingPasswordFails() {
         PlatformConfigurationException exception = rootConfigurationFailure(
                 "--spring.profiles.active=company",
@@ -70,6 +122,10 @@ class AdminEnvironmentProfileTest {
         @Test
         void bindsLoopbackAndNotCompanyBe() {
             assertEquals("LOCAL", devInfrastructure.getPlacement());
+            assertEquals("127.0.0.1", devInfrastructure.getMysql().getHost());
+            assertEquals("127.0.0.1:9092", devInfrastructure.getKafka().getBootstrapServers());
+            assertEquals("127.0.0.1:8040", devInfrastructure.getDoris().getBeAllowlist());
+            assertFalse(devInfrastructure.publicDescription().contains("192.168."));
             assertFalse(devInfrastructure.getMysql().getHost().isBlank());
             assertTrue(devInfrastructure.getMysql().getPort() > 0);
             assertFalse(devInfrastructure.getKafka().getBootstrapServers().isBlank());

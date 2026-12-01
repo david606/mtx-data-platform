@@ -57,6 +57,7 @@ esac
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+# 只读取 .env。不读取家庭环境文件，也不改用家庭地址。
 load_protected_env "$ROOT/.env"
 
 require MTX_RDP_DEV_MYSQL_USER

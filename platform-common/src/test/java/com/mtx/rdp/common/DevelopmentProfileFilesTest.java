@@ -3,6 +3,7 @@ package com.mtx.rdp.common;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,9 +19,14 @@ class DevelopmentProfileFilesTest {
         assertEquals(
                 Files.readString(root.resolve("app-admin/src/main/resources/application-company.yml")),
                 Files.readString(root.resolve("app-worker/src/main/resources/application-company.yml")));
-        assertEquals(
-                Files.readString(root.resolve("app-admin/src/main/resources/application-local.yml")),
-                Files.readString(root.resolve("app-worker/src/main/resources/application-local.yml")));
+        String local = Files.readString(root.resolve("app-admin/src/main/resources/application-local.yml"));
+        String company = Files.readString(root.resolve("app-admin/src/main/resources/application-company.yml"));
+        assertEquals(local, Files.readString(root.resolve("app-worker/src/main/resources/application-local.yml")));
+        assertEquals(company, Files.readString(root.resolve("app-worker/src/main/resources/application-company.yml")));
+        assertFalse(local.contains("192.168."));
+        assertTrue(local.contains("127.0.0.1"));
+        assertTrue(company.contains("192.168.1.50"));
+        assertFalse(company.contains("127.0.0.1"));
     }
 
     @Test

@@ -29,6 +29,13 @@ public class DevInfrastructure {
         requireService(mysql, "MySQL");
         requireKafka();
         requireDoris();
+        if (expected == DevelopmentPlacement.LOCAL) {
+            LocalAddressGuard.requireHost("MySQL", mysql.host);
+            LocalAddressGuard.requireBootstrap("Kafka", kafka.bootstrapServers);
+            LocalAddressGuard.requireHost("Doris FE SQL", doris.feSqlHost);
+            LocalAddressGuard.requireHost("Doris FE HTTP", doris.feHttpHost);
+            LocalAddressGuard.requireAllowlist("Doris BE", doris.beAllowlist);
+        }
     }
 
     public String publicDescription() {

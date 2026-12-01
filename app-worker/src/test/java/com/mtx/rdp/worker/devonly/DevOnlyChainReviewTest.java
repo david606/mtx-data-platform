@@ -140,6 +140,26 @@ class DevOnlyChainReviewTest {
     }
 
     @Test
+    void localPlacementRejectsCompanyAddressWithoutChangingCompanyPath() {
+        Map<String, String> local = credentials();
+        local.put(DevOnlyChainSettings.PLACEMENT, DevOnlyChainSettings.LOCAL_PLACEMENT);
+        assertEquals("127.0.0.1", DevOnlyChainSettings.from(local).mysqlHost());
+
+        local.put("MTX_RDP_DEV_DORIS_BE", "192.168.1.52:8040");
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class, () -> DevOnlyChainSettings.from(local));
+        assertEquals("local 的 Doris BE 只能使用 127.0.0.1", failure.getMessage());
+        assertFalse(failure.getMessage().contains("secret"));
+
+        Map<String, String> company = credentials();
+        company.put("MTX_RDP_DEV_MYSQL_HOST", "192.168.1.50");
+        company.put("MTX_RDP_DEV_KAFKA_BOOTSTRAP", "192.168.1.51:9092");
+        company.put("MTX_RDP_DEV_DORIS_HOST", "192.168.1.50");
+        company.put("MTX_RDP_DEV_DORIS_BE", "192.168.1.50:8040,192.168.1.51:8040");
+        assertEquals("192.168.1.50", DevOnlyChainSettings.from(company).mysqlHost());
+    }
+
+    @Test
     void defaultDatabaseIsTheDevOnlyName() {
         DevOnlyChainSettings settings = DevOnlyChainSettings.from(credentials());
         assertEquals(DevOnlyDatabaseName.NAME, settings.mysqlDatabase());

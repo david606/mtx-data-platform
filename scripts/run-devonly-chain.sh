@@ -3,11 +3,19 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PLACEMENT=company
+ENV_LABEL=.env
 ENV_FILE=$ROOT/.env
+if [ "${1:-}" = "local" ]; then
+    PLACEMENT=local
+    ENV_LABEL=.env.local
+    ENV_FILE=$ROOT/.env.local
+    shift
+fi
 MAIN_CLASS=com.mtx.rdp.worker.devonly.DevOnlyChainMain
 
 usage() {
-    echo "用法: scripts/run-devonly-chain.sh [rerun-failed testTaskId]" >&2
+    echo "用法: scripts/run-devonly-chain.sh [local] [rerun-failed testTaskId]" >&2
     exit 2
 }
 
@@ -104,7 +112,7 @@ reject_env_file() {
 assert_private_env_file() {
     file=$1
     if [ -L "$file" ]; then
-        reject_env_file ".env 不能是符号链接，拒绝加载"
+        reject_env_file "$ENV_LABEL 不能是符号链接，拒绝加载"
     fi
     case "$(uname -s)" in
         Darwin)
@@ -114,33 +122,33 @@ assert_private_env_file() {
             bits=$(stat -c '%a' "$file")
             ;;
         *)
-            reject_env_file ".env 权限检查不支持当前系统，拒绝加载"
+            reject_env_file "$ENV_LABEL 权限检查不支持当前系统，拒绝加载"
             ;;
     esac
     case "$bits" in
         600|0600) ;;
         *)
-            reject_env_file ".env 必须仅所有者可读写，拒绝加载"
+            reject_env_file "$ENV_LABEL 必须仅所有者可读写，拒绝加载"
             ;;
     esac
     case "$(uname -s)" in
         Darwin)
             acl_count=$(ls -le "$file" | wc -l | tr -d ' ')
             if [ "$acl_count" -gt 1 ]; then
-                reject_env_file ".env 带有 ACL，拒绝加载"
+                reject_env_file "$ENV_LABEL 带有 ACL，拒绝加载"
             fi
             ;;
         Linux)
             if command -v getfacl >/dev/null 2>&1; then
                 if getfacl -cp "$file" | grep -E '^(user|group):[^:]|mask::' >/dev/null 2>&1; then
-                    reject_env_file ".env 带有 ACL，拒绝加载"
+                    reject_env_file "$ENV_LABEL 带有 ACL，拒绝加载"
                 fi
             else
                 flag=$(ls -ld "$file")
                 flag=${flag%% *}
                 case "$flag" in
                     *+)
-                        reject_env_file ".env 带有 ACL，拒绝加载"
+                        reject_env_file "$ENV_LABEL 带有 ACL，拒绝加载"
                         ;;
                 esac
             fi
@@ -155,7 +163,7 @@ load_env_file() {
     fi
     assert_private_env_file "$file"
     if [ ! -f "$file" ]; then
-        reject_env_file ".env 必须是普通文件，拒绝加载"
+        reject_env_file "$ENV_LABEL 必须是普通文件，拒绝加载"
     fi
     while IFS= read -r line || [ -n "$line" ]; do
         line=$(printf '%s' "$line" | tr -d '\r')
@@ -278,6 +286,10 @@ require_backends() {
             echo "Doris BE 地址无效" >&2
             exit 1
         fi
+        if [ "$PLACEMENT" = "local" ] && [ "$host" != "127.0.0.1" ]; then
+            echo "local 的 Doris BE 只能使用 127.0.0.1" >&2
+            exit 1
+        fi
         count=$((count + 1))
     done
     if [ "$count" -lt 1 ]; then
@@ -286,7 +298,45 @@ require_backends() {
     fi
 }
 
+if [ "$PLACEMENT" = "local" ] && [ ! -e "$ENV_FILE" ]; then
+    echo "缺少 .env.local，拒绝读取 .env" >&2
+    exit 1
+fi
 load_env_file "$ENV_FILE"
+
+require_loopback() {
+    name=$1
+    value=$2
+    if [ "$PLACEMENT" != "local" ]; then
+        return 0
+    fi
+    rest=$value
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *,*)
+                token=${rest%%,*}
+                rest=${rest#*,}
+                ;;
+            *)
+                token=$rest
+                rest=
+                ;;
+        esac
+        token=$(trim_token "$token")
+        case "$token" in
+            *:*)
+                host=${token%:*}
+                ;;
+            *)
+                host=$token
+                ;;
+        esac
+        if [ "$host" != "127.0.0.1" ]; then
+            echo "local 的 $name 只能使用 127.0.0.1" >&2
+            exit 1
+        fi
+    done
+}
 
 require_value "MTX_RDP_DEV_KAFKA_BOOTSTRAP" "${MTX_RDP_DEV_KAFKA_BOOTSTRAP:-}"
 require_value "MTX_RDP_DEV_MYSQL_HOST" "${MTX_RDP_DEV_MYSQL_HOST:-}"
@@ -299,6 +349,9 @@ require_port "MTX_RDP_DEV_DORIS_QUERY_PORT" "${MTX_RDP_DEV_DORIS_QUERY_PORT:-}"
 require_value "MTX_RDP_DEV_DORIS_USER" "${MTX_RDP_DEV_DORIS_USER:-}"
 require_value "MTX_RDP_DEV_DORIS_PASSWORD" "${MTX_RDP_DEV_DORIS_PASSWORD:-}"
 require_backends "${MTX_RDP_DEV_DORIS_BE:-}"
+require_loopback "MySQL" "${MTX_RDP_DEV_MYSQL_HOST:-}"
+require_loopback "Kafka" "${MTX_RDP_DEV_KAFKA_BOOTSTRAP:-}"
+require_loopback "Doris FE" "${MTX_RDP_DEV_DORIS_HOST:-}"
 reject_root "MTX_RDP_DEV_MYSQL_USER" "${MTX_RDP_DEV_MYSQL_USER:-}"
 reject_root "MTX_RDP_DEV_DORIS_USER" "${MTX_RDP_DEV_DORIS_USER:-}"
 require_database "MTX_RDP_DEV_MYSQL_DATABASE" "${MTX_RDP_DEV_MYSQL_DATABASE:-}"
@@ -332,7 +385,23 @@ if [ "$#" -eq 2 ]; then
 fi
 
 cd "$ROOT"
+if [ "$PLACEMENT" = "local" ]; then
+    export MTX_RDP_DEV_PLACEMENT=LOCAL
+else
+    unset MTX_RDP_DEV_PLACEMENT
+fi
 echo "DEV_ONLY 手动入口"
+if [ "$PLACEMENT" = "local" ]; then
+    echo "环境: LOCAL"
+    echo "配置文件: .env.local"
+    echo "MySQL: ${MTX_RDP_DEV_MYSQL_HOST}:${MTX_RDP_DEV_MYSQL_PORT}"
+    echo "Kafka: ${MTX_RDP_DEV_KAFKA_BOOTSTRAP}"
+    echo "Doris FE: ${MTX_RDP_DEV_DORIS_HOST}"
+    echo "Doris BE: ${MTX_RDP_DEV_DORIS_BE}"
+else
+    echo "环境: COMPANY"
+    echo "配置文件: .env"
+fi
 echo "主类: $MAIN_CLASS"
 echo "不启动 WorkerApplication"
 

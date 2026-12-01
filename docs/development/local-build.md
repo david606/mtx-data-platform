@@ -74,22 +74,23 @@
 
 Admin 和 Worker 使用同一套 Spring profile，没有默认环境。不设置 `SPRING_PROFILES_ACTIVE` 时启动失败，不会连到公司地址。
 
-把 `.env.example` 复制为仓库根目录的 `.env`，执行 `chmod 600`，再把无效示例换成实际账号。`.env` 已被 Git 忽略。`.env.example` 不能当作启动配置。Spring Boot 不会读取这两个文件。
+Company 把 `.env.example` 复制为仓库根目录的 `.env`。家庭 Local 复制为 `.env.local`。两份都执行 `chmod 600`，再把无效示例换成实际账号。`.env` 和 `.env.local` 已被 Git 忽略。`.env.example` 不能当作启动配置。Spring Boot 不会读取这些文件。
 
-`scripts/start-company.sh` 固定使用 `company`，`scripts/start-local.sh` 固定使用 `local`。也可以直接设置 `SPRING_PROFILES_ACTIVE=company` 或 `SPRING_PROFILES_ACTIVE=local`。不选择环境时启动失败，同时选择两个环境时也失败，不会改用另一套配置。
+`scripts/start-company.sh` 固定使用 `company`，只读取 `.env`。`scripts/start-local.sh` 固定使用 `local`，只读取 `.env.local`，并设置 `MTX_RDP_CONFIG_LOCAL_FALLBACK=true`。`.env.local` 缺失时失败，不读取 `.env`。不选择环境时启动失败，同时选择两个环境时也失败。local 未打开本地回退时，Java 在连接 Nacos 前拒绝启动。
 
-脚本发现仅所有者可读写的 `.env` 时，只按行读取四个账号变量，不把文件交给 shell 执行，也不打印取值。地址、端口、库名和 Kafka、Doris 目标都写在对应的 `application-company.yml` 或 `application-local.yml`。改地址只改这些文件。Java 不保存公司或家庭的固定地址。文件不存在时使用当前 shell 已经导出的账号变量。变量缺失或账号为 root 时立即失败。
+脚本只按行读取四个账号变量，不把文件交给 shell 执行，也不打印取值。地址、端口、库名和 Kafka、Doris 目标都写在对应的 `application-company.yml` 或 `application-local.yml`。家庭文件中的数据库、Kafka 和 Doris 主机只能是 `127.0.0.1`，BE 允许名单也只能是本机。Java 在 local Profile 下拒绝其他地址。Company 脚本不读取 `.env.local`，Company 地址保持原样。
 
-`DevOnlyChainMain` 仍不是 Worker 的默认启动步骤。它只读取进程环境，不内置固定地址。显式执行 `scripts/run-devonly-chain.sh` 时，才会从权限为 `0600` 的 `.env` 载入 `MTX_RDP_DEV_*` 白名单。这个脚本不启动 `WorkerApplication`。
+`DevOnlyChainMain` 仍不是 Worker 的默认启动步骤。它只读取进程环境，不内置固定地址。`scripts/run-devonly-chain.sh` 从权限为 `0600` 的 `.env` 载入 Company 用的 `MTX_RDP_DEV_*` 白名单。`scripts/run-devonly-chain.sh local` 只读取 `.env.local`，主机或 BE 不是 `127.0.0.1` 时失败，配置不完整时不读取 `.env`。这两个脚本都不启动 `WorkerApplication`。
 
 ```bash
 scripts/start-company.sh admin
 scripts/start-company.sh worker
 scripts/start-local.sh admin
 scripts/start-local.sh worker
+scripts/run-devonly-chain.sh local
 ```
 
-IDE 里把 `SPRING_PROFILES_ACTIVE` 设为 `company` 或 `local`，并在 Run Configuration 里填写同一组账号变量。Maven 直接运行时也要自己导出这些变量，因为 Spring Boot 不加载 `.env`。
+IDE 里把 Active profiles 设为 `company` 或 `local`。家庭 Local 勾选 EnvFile 时只加载 `.env.local`，不要加载 `.env`。`.env.local` 必须包含 `MTX_RDP_CONFIG_LOCAL_FALLBACK=true`；也可以在 Run Configuration 的环境变量里写同一项。Maven 直接运行时也要自己导出这些变量，因为 Spring Boot 不加载 `.env` 或 `.env.local`。
 
 当前 `application-company.yml` 与 `application-local.yml` 分别写着公司开发和本机开发的地址。两边的端口和库名目前相同，主机不同。以后改地址、端口或库名，只改对应的 profile 文件。Admin 与 Worker 使用同一份内容。
 
