@@ -13,4 +13,12 @@
 | [operations](operations/) | 运行、告警和排障 | 尚无已确认运行手册 |
 | [decisions](decisions/) | 架构与技术基线决策 | 已记录版本锁定和 [Nacos 配置中心](decisions/0006-nacos-config-center.md) |
 
+## AI 协作上下文
+
+- 根规则：[AGENTS.md](../AGENTS.md)
+- 当前状态快照：[工程当前状态](development/工程当前状态.md)
+- 决策导航：[架构决策索引](development/架构决策索引.md)
+- 任务输入与报告规范：[AI 协作任务规范](development/AI协作任务规范.md)
+- 工具适配入口：[CLAUDE.md](../CLAUDE.md)；工具专属规则只作入口，不复制或覆盖通用规则
+
 代码中的包名、依赖和调度隔离需要与这里的约束一致。约束变化时先新增决策记录，再改实现。
