@@ -1,8 +1,8 @@
 # Stage C / P0 单次内存编排实施记录
 
-- 状态：P0 内存编排已实现，并通过本仓库单元测试。不是生产数据链路，不读取 ODS，也不写入 DWD。
+- 状态：Stage C / P0 内存编排已于 `c299156` 验收完成。验收依据是该提交的代码、测试和 GitHub Actions。不是生产数据链路，不读取 ODS，也不写入 DWD。
 - 前提：本轮任务确认只做内存编排，不访问数据库，不提交 Offset，不领取任务。对应 [Stage C 第一轮路线](Stage-C-第一轮架构骨架落地路线与端到端链路规划.md) 第 10 节。该路线不改写正式落地规划第 11 节。
-- 基线：实现时 HEAD 为 `e764e04`。
+- 基线：实现开始时 HEAD 为 `e764e04`。验收提交是 `c299156`。
 
 ## 1. 目标和范围
 
@@ -90,7 +90,7 @@ sequenceDiagram
 | `ContractMemoryPass` | 修改 | `platform-pipeline`。只接受明确提供的报文外部版本，再按该版本解析 |
 | `Utf8ContractTransform` | 新增 | `platform-transform`。只复用 UTF-8 文本转换 |
 | `RequiredStructureCheck`、`InMemoryRecordWriter` | 复用 | Quality 与内存 Writer |
-| `SinglePassPipeline` | 修改 | 收到 `QualityResult.Indeterminate` 时停止，不调用 Writer |
+| `SinglePassPipeline` | 修改 | 只在 `0e90f5c` 中处理 `QualityResult.Indeterminate`。`c299156` 没有修改这个文件 |
 | `WorkerApplication`、DEV_ONLY 入口 | 复用 | 行为不变 |
 
 对既有链路的影响：原接入编排仍按 Connector、Transform、Quality、Writer 执行。新增的无法判断结果会阻止 Writer。DEV_ONLY、Kafka 消费和 ODS 路径没有改。
@@ -119,9 +119,10 @@ sequenceDiagram
 | --- | --- |
 | `0e90f5c` | `PipelineOutcome`、`QualityResult`、`SinglePassPipeline`、`SinglePassPipelineTest`、`docs/README.md` |
 | `d4f685a` | `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform`、`ContractTransformInput`、`ContractMemoryPass`、`ContractMemoryResult`、对应测试、`Utf8ContractTransform` 和本记录 |
-| `07cc7c7` | `ContractSnapshot`、`ContractMemoryPass`、`ContractMemoryPassTest`、`ContractMemoryAssemblyTest` 和本记录 |
+| `07cc7c7` | `ContractSnapshot`、`ContractMemoryPass`、`ContractMemoryPassTest`、`ContractMemoryAssemblyTest` 和本记录。报文外部版本改为独立输入 |
+| `c299156` | `ContractMemoryPass`、`ContractMemoryPassTest` 和本记录。读取快照前拒绝 `null` 与 `notProvided()` |
 
-`07cc7c7` 把报文外部版本从快照字段中分开。当前尚未提交的准入修正只改 `ContractMemoryPass`、`ContractMemoryPassTest` 和本记录，用来拒绝 `notProvided()`。没有修改 `ContractSnapshot`、`ContractVersionUniqueness`、`SinglePassPipeline` 或 DEV_ONLY。
+`SinglePassPipeline` 的无法判断处理属于 `0e90f5c`，不属于 `c299156`。`c299156` 没有修改 `ContractSnapshot`、`ContractVersionUniqueness`、`SinglePassPipeline` 或 DEV_ONLY。
 
 ## 5. 测试覆盖
 
@@ -140,3 +141,22 @@ sequenceDiagram
 ## 7. 后续阶段进入条件
 
 进入路线中的 P1 之前，仍要单独授权夹具或开发链路的服务器访问。进入 P2 的真实 Doris 写入之前，仍要单独决定写入记录和列类型。当前内存回执不能作为这些授权已经存在的证据。
+
+## 8. 最终验收
+
+验收提交是 `c2991568a0b04c80ca6de40d4525e0289f044051`。GitHub Actions 运行 [46595295699](https://github.com/david606/mtx-data-platform/actions/runs/46595295699) 的 Maven verify 已完成，结论是 success。该作业执行 `./mvnw -B clean verify`，`BUILD SUCCESS`。模块合计 418 个测试，失败 0，错误 0，跳过 3。跳过项是既有的 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris Writer 验收。这次验收没有另起本地构建。
+
+| 条件 | 结果 |
+| --- | --- |
+| 报文外部版本是独立输入 | 通过。`execute` 单独接收 `ExternalContractVersion`，不从快照字段推导 |
+| `null` 和 `notProvided()` 在读取快照前阻断 | 通过。二者返回 `INPUT_REJECTED`，读取次数为 0 |
+| 固定快照只读取一次 | 通过。唯一匹配后的解析和后续阶段使用同一次快照 |
+| 零匹配、唯一匹配、多匹配 | 通过。零个和多个都是 `CONTRACT_VERSION_UNRESOLVED`，恰好一个才继续 |
+| 快照读取异常不伪装成解析失败 | 通过。读取异常保持原异常 |
+| Transform、Quality、Writer 顺序 | 通过。成功路径依次各执行一次 |
+| Quality 未通过时 Writer 不执行 | 通过。失败、拒绝和无法判断都不写入 |
+| 对应测试通过 | 通过。见上面的 CI 计数 |
+| `./mvnw -B clean verify` 成功 | 通过。见上面的 Actions 运行 |
+| 文档与实现一致 | 通过。本记录按 `c299156` 的实际 diff 和 CI 日志归档 |
+
+Stage C / P0 的内存编排因此可以关闭。内存 Writer 仍不是 DWD 持久化。本阶段没有接入 MySQL、Doris、Kafka，也没有正式任务执行。
