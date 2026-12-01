@@ -80,7 +80,7 @@ Admin 和 Worker 使用同一套 Spring profile，没有默认环境。不设置
 
 脚本发现仅所有者可读写的 `.env` 时，只按行读取四个账号变量，不把文件交给 shell 执行，也不打印取值。地址、端口、库名和 Kafka、Doris 目标都写在对应的 `application-company.yml` 或 `application-local.yml`。改地址只改这些文件。Java 不保存公司或家庭的固定地址。文件不存在时使用当前 shell 已经导出的账号变量。变量缺失或账号为 root 时立即失败。
 
-`DevOnlyChainMain` 仍不是 Worker 的默认启动步骤。它读取调用方给出的地址环境变量，不内置固定地址。
+`DevOnlyChainMain` 仍不是 Worker 的默认启动步骤。它只读取进程环境，不内置固定地址。显式执行 `scripts/run-devonly-chain.sh` 时，才会从权限为 `0600` 的 `.env` 载入 `MTX_RDP_DEV_*` 白名单。这个脚本不启动 `WorkerApplication`。
 
 ```bash
 scripts/start-company.sh admin
