@@ -172,6 +172,21 @@ class ContractMemoryPassTest {
     }
 
     @Test
+    void notProvidedMessageVersionIsRejectedBeforeSnapshotRead() {
+        Stages stages = new Stages();
+        ContractMemoryResult result = stages.pass().execute(
+                stages.reader("snapshot-1", "cv-1"),
+                ExternalContractVersion.notProvided(),
+                bytes("order=1"),
+                "store-a");
+
+        assertEquals(PipelineOutcome.INPUT_REJECTED, result.outcome());
+        assertNull(result.executionId());
+        assertEquals(0, stages.reads);
+        assertEquals(List.of(), stages.order);
+    }
+
+    @Test
     void snapshotReadFailureIsNotUnresolved() {
         Stages stages = new Stages();
         ContractSnapshotReader reader = () -> {

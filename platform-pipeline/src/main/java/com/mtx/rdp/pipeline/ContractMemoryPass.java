@@ -60,7 +60,7 @@ public final class ContractMemoryPass {
         if (snapshotReader == null) {
             throw new IllegalArgumentException("契约快照读取不能为空");
         }
-        if (messageExternalVersion == null || !acceptable(rawPayload, sourceName)) {
+        if (!explicitMessageVersion(messageExternalVersion) || !acceptable(rawPayload, sourceName)) {
             return new ContractMemoryResult(
                 PipelineOutcome.INPUT_REJECTED, "输入缺少原始报文、来源或报文外部版本", null, null, null);
         }
@@ -195,6 +195,10 @@ public final class ContractMemoryPass {
         String detail) {
         return new ContractMemoryResult(
             outcome, detail, context.executionId(), snapshot.snapshotId(), contractVersionId);
+    }
+
+    private static boolean explicitMessageVersion(ExternalContractVersion messageExternalVersion) {
+        return messageExternalVersion != null && !messageExternalVersion.isNotProvided();
     }
 
     private static boolean acceptable(byte[] rawPayload, String sourceName) {

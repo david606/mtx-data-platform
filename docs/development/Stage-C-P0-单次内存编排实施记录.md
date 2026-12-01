@@ -58,6 +58,9 @@ sequenceDiagram
     participant Quality as QualityStage [复用]
     participant Writer as WriterStage [复用]
     Caller->>Pass: 传入快照读取器和报文外部版本 [修改]
+    alt 报文版本是 null 或未提供
+        Pass-->>Caller: INPUT_REJECTED，不读取快照 [修改]
+    else 报文版本已明确提供
     Pass->>Snapshot: read 一次 [新增]
     Pass->>Resolve: 候选条目来自本次快照，外部版本来自报文 [修改]
     alt 零个或多个匹配
@@ -75,6 +78,7 @@ sequenceDiagram
             end
         end
     end
+    end
 ```
 
 节点：
@@ -83,7 +87,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform` | 修改 | `platform-core`。快照不再携带报文外部版本 |
 | `ContractVersionUniqueness.resolve` | 复用 | `platform-core`。零个或多个匹配都是 `CONTRACT_VERSION_UNRESOLVED` |
-| `ContractMemoryPass` | 修改 | `platform-pipeline`。解析使用独立的报文外部版本 |
+| `ContractMemoryPass` | 修改 | `platform-pipeline`。只接受明确提供的报文外部版本，再按该版本解析 |
 | `Utf8ContractTransform` | 新增 | `platform-transform`。只复用 UTF-8 文本转换 |
 | `RequiredStructureCheck`、`InMemoryRecordWriter` | 复用 | Quality 与内存 Writer |
 | `SinglePassPipeline` | 修改 | 收到 `QualityResult.Indeterminate` 时停止，不调用 Writer |
@@ -105,7 +109,7 @@ sequenceDiagram
 | `QUALITY_INDETERMINATE` | 质量无法判断 | Writer 不执行，不能当成通过 |
 | `WRITER_FAILED` | 内存写入失败或抛出异常 | 整体不是 `SUCCEEDED` |
 
-内部契约版本由调用方显式标记为未提供。唯一性解析使用本次报文的 `ExternalContractVersion`，再与固定快照里的候选条目按家族比较。报文版本缺失时返回 `INPUT_REJECTED`，不读取快照，也不借用候选条目上的版本继续执行。快照读取抛出的异常保持原异常，不改写成 `CONTRACT_VERSION_UNRESOLVED`。编排不选择最新版本，也不在阶段之间更换快照。每次调用只处理一条报文，没有后台线程，也没有自动重试。
+内部契约版本由调用方显式标记为未提供。`ContractMemoryPass` 只有在报文外部版本已经明确提供时才读取快照。Java `null` 和 `ExternalContractVersion.notProvided()` 都是缺失输入，二者都在 `snapshotReader.read()` 之前返回 `INPUT_REJECTED`。明确提供的版本才与固定快照里的候选条目按家族比较。编排不把“未提供”换成默认版本，也不从候选条目推导报文版本。快照读取抛出的异常保持原异常，不改写成 `CONTRACT_VERSION_UNRESOLVED`。`ContractVersionUniqueness.resolve` 的既有规则没有改：直接构造查询时，“未提供”仍只与同为“未提供”的候选比较；已经提供内部 `contractVersionId` 时仍按该标识定位。编排不选择最新版本，也不在阶段之间更换快照。每次调用只处理一条报文，没有后台线程，也没有自动重试。
 
 `Utf8ContractTransform` 只判断报文是不是可解析的 UTF-8 文本。它不执行四个平台的业务字段映射。`InMemoryRecordWriter` 的回执不是 DWD 持久化。这条内存编排也不是 ODS 到 DWD 的真实处理链路。
 
@@ -115,12 +119,13 @@ sequenceDiagram
 | --- | --- |
 | `0e90f5c` | `PipelineOutcome`、`QualityResult`、`SinglePassPipeline`、`SinglePassPipelineTest`、`docs/README.md` |
 | `d4f685a` | `ContractSnapshot`、`ContractSnapshotReader`、`ContractTransform`、`ContractTransformInput`、`ContractMemoryPass`、`ContractMemoryResult`、对应测试、`Utf8ContractTransform` 和本记录 |
+| `07cc7c7` | `ContractSnapshot`、`ContractMemoryPass`、`ContractMemoryPassTest`、`ContractMemoryAssemblyTest` 和本记录 |
 
-本轮修正只调整快照模型、编排入口、测试和本记录。`0e90f5c` 里的无法判断处理仍然有效。
+`07cc7c7` 把报文外部版本从快照字段中分开。当前尚未提交的准入修正只改 `ContractMemoryPass`、`ContractMemoryPassTest` 和本记录，用来拒绝 `notProvided()`。没有修改 `ContractSnapshot`、`ContractVersionUniqueness`、`SinglePassPipeline` 或 DEV_ONLY。
 
 ## 5. 测试覆盖
 
-`ContractMemoryPassTest` 覆盖报文版本与候选版本一致、版本不匹配、零匹配、多匹配、报文版本缺失、快照读取异常、转换失败、质量失败、质量无法判断、写入失败和快照只读取一次。版本不匹配和多匹配都返回 `CONTRACT_VERSION_UNRESOLVED`，并且不调用后续阶段。断言包含调用顺序和次数，以及 Writer 收到的报文内容。
+`ContractMemoryPassTest` 覆盖报文版本与候选版本一致、版本不匹配、零匹配、多匹配、Java `null`、`ExternalContractVersion.notProvided()`、快照读取异常、转换失败、质量失败、质量无法判断、写入失败和快照只读取一次。`notProvidedMessageVersionIsRejectedBeforeSnapshotRead` 确认“未提供”返回 `INPUT_REJECTED`，快照读取次数为 0，三个阶段都不执行，且没有执行标识。版本不匹配和多匹配都返回 `CONTRACT_VERSION_UNRESOLVED`，并且不调用后续阶段。断言包含调用顺序和次数，以及 Writer 收到的报文内容。
 
 `ContractMemoryAssemblyTest` 用 `Utf8ContractTransform`、`RequiredStructureCheck` 和 `InMemoryRecordWriter` 装配一次成功和一次结构拒绝。测试不启动 Spring，也不连接外部系统。
 
