@@ -36,6 +36,8 @@ public class OdsIngestionProperties {
 
     private int dorisFeHttpPort;
 
+    private int dorisFeQueryPort = 9030;
+
     private String dorisBeAllowlist = "";
 
     private String dorisDatabase = "";
@@ -74,7 +76,8 @@ public class OdsIngestionProperties {
         if ("root".equalsIgnoreCase(mysqlUser) || "root".equalsIgnoreCase(dorisUsername)) {
             throw new IllegalStateException("ODS 账号不能使用 root");
         }
-        if (mysqlPort <= 0 || mysqlPort > 65535 || dorisFeHttpPort <= 0 || dorisFeHttpPort > 65535) {
+        if (mysqlPort <= 0 || mysqlPort > 65535 || dorisFeHttpPort <= 0 || dorisFeHttpPort > 65535
+                || dorisFeQueryPort <= 0 || dorisFeQueryPort > 65535) {
             throw new IllegalStateException("ODS 端口无效");
         }
         if (!positive(mysqlConnectTimeout) || !positive(mysqlStatementTimeout) || !positive(mysqlSocketTimeout)
@@ -190,6 +193,14 @@ public class OdsIngestionProperties {
 
     public void setDorisFeHttpPort(int dorisFeHttpPort) {
         this.dorisFeHttpPort = dorisFeHttpPort;
+    }
+
+    public int getDorisFeQueryPort() {
+        return dorisFeQueryPort;
+    }
+
+    public void setDorisFeQueryPort(int dorisFeQueryPort) {
+        this.dorisFeQueryPort = dorisFeQueryPort;
     }
 
     public String getDorisBeAllowlist() {

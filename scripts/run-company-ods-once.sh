@@ -81,7 +81,8 @@ export SPRING_PROFILES_ACTIVE=company
 export MTX_RDP_CONFIG_LOCAL_FALLBACK=true
 
 echo "ODS 单次验收: COMPANY"
-echo "topic=$MTX_RDP_ODS_KAFKA_TOPIC group=$MTX_RDP_ODS_KAFKA_GROUP"
+echo "group=$MTX_RDP_ODS_KAFKA_GROUP"
+echo "验收 Topic 按本次 runId 生成，不复用历史 Topic，也不删除 Topic"
 echo "敏感变量已设置，不显示取值"
 
 ./mvnw -pl app-worker -am -DskipTests clean install

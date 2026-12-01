@@ -55,6 +55,7 @@ mtx:
         mysql-password: ${MTX_RDP_ODS_MYSQL_PASSWORD:}
         doris-fe-host: 192.168.1.50
         doris-fe-http-port: 8030
+        doris-fe-query-port: 9030
         doris-be-allowlist: 192.168.1.50:8040,192.168.1.51:8040,192.168.1.52:8040
         doris-database: ${MTX_RDP_ODS_DORIS_DATABASE:}
         index-table: ${MTX_RDP_ODS_DORIS_INDEX_TABLE:}
