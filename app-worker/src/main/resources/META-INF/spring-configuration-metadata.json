@@ -6,6 +6,11 @@
       "sourceType": "com.mtx.rdp.worker.WorkerRuntimeProperties"
     },
     {
+      "name": "mtx.rdp.doris.writer",
+      "type": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties"
+    },
+    {
       "name": "mtx.rdp.dev",
       "type": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties",
       "sourceType": "com.mtx.rdp.worker.WorkerDevInfrastructureProperties"
@@ -310,6 +315,75 @@
       "type": "java.lang.String",
       "sourceType": "com.mtx.rdp.worker.kafka.WorkerKafkaConsumptionProperties",
       "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Doris Stream Load Writer 开关。默认关闭，关闭时不创建客户端，也不连接 Doris。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": false
+    },
+    {
+      "name": "mtx.rdp.doris.writer.fe-host",
+      "type": "java.lang.String",
+      "description": "Doris FE HTTP 主机。不提供默认地址。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.fe-http-port",
+      "type": "java.lang.Integer",
+      "description": "Doris FE HTTP 端口。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties"
+    },
+    {
+      "name": "mtx.rdp.doris.writer.be-allowlist",
+      "type": "java.lang.String",
+      "description": "允许接收 Stream Load 重定向的 BE，格式为 host:port，多个用逗号分隔。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.database",
+      "type": "java.lang.String",
+      "description": "V2 目标库。拒绝业务库和 DEV_ONLY 库。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.table",
+      "type": "java.lang.String",
+      "description": "V2 目标表。表需要单独授权创建。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.username",
+      "type": "java.lang.String",
+      "description": "Doris 应用账号。不能使用 root。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.password",
+      "type": "java.lang.String",
+      "description": "Doris 应用密码。只从环境变量或受保护配置读取。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "mtx.rdp.doris.writer.request-timeout",
+      "type": "java.time.Duration",
+      "description": "单次 Stream Load 的 HTTP 请求超时。超时后结果视为未知，不自动重放。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": "30s"
+    },
+    {
+      "name": "mtx.rdp.doris.writer.max-batch-rows",
+      "type": "java.lang.Integer",
+      "description": "单次 Stream Load 的最大行数。",
+      "sourceType": "com.mtx.rdp.worker.doris.DorisWriterProperties",
+      "defaultValue": 500
     },
     {
       "name": "mtx.rdp.role",

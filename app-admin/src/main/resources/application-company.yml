@@ -32,3 +32,15 @@ mtx:
         username: ${MTX_RDP_DEV_DORIS_USER}
         password: ${MTX_RDP_DEV_DORIS_PASSWORD}
         stream-load-timeout: 30s
+    doris:
+      writer:
+        enabled: false
+        fe-host: 192.168.1.50
+        fe-http-port: 8030
+        be-allowlist: 192.168.1.50:8040,192.168.1.51:8040
+        database: ${MTX_RDP_DORIS_WRITER_DATABASE:}
+        table: ${MTX_RDP_DORIS_WRITER_TABLE:}
+        username: ${MTX_RDP_DORIS_WRITER_USER:}
+        password: ${MTX_RDP_DORIS_WRITER_PASSWORD:}
+        request-timeout: 30s
+        max-batch-rows: 500

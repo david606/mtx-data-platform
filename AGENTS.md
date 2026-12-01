@@ -23,7 +23,7 @@ MTX Data Platform（简称 MTX RDP）是面向连锁餐饮企业的统一数据�
 | --- | --- |
 | 当前实际实现 | 十模块 Maven 骨架；`app-admin` 与 `app-worker` 各有一个 Spring Boot 启动类和上下文启动测试。八个 `platform-*` 模块允许没有 Java 源文件 |
 | 已确认架构约束 | [ADR-0001](docs/decisions/0001-technology-baseline.md) 的技术基线，以及 [ADR-0002](docs/decisions/0002-v2-module-architecture.md) 的十模块和依赖矩阵 |
-| 规划中的能力 | 连接器、消息消费、转换、质量检查、写入、Pipeline、调度、业务 API 和表结构 |
+| 规划中的能力 | 连接器、消息消费、转换、质量检查、已批准的 Doris 表和正文写入、调度、业务 API 和表结构 |
 | 待决策事项 | Redis、Flyway；MySQL 驱动、连接池、字符集、排序规则和隔离级别；Doris 客户端版本；调度适配放在哪个现有模块 |
 
 正式详细设计未入库前，不要把 `docs/investigation/` 中的调查或设计稿写成已经实现的生产功能。金额处理相关的已接受决策只以 [ADR-0003](docs/decisions/0003-unmapped-conflict-observation.md) 和 [ADR-0004](docs/decisions/0004-external-contract-version-resolution.md) 的适用范围为准。
@@ -125,7 +125,7 @@ MTX Data Platform（简称 MTX RDP）是面向连锁餐饮企业的统一数据�
 - `platform-connector`：外部数据源和业务平台接入。具体平台实现不进入 Core。当前没有接入实现。
 - `platform-transform`：数据转换实现。Pipeline 不依赖本模块。当前没有转换实现。
 - `platform-quality`：数据质量检查实现。Pipeline 不依赖本模块。当前没有质量检查实现。
-- `platform-writer`：目标存储写入，包括未来的 Doris 写入。Pipeline 不依赖本模块。当前没有 Writer 实现。
+- `platform-writer`：目标存储写入。当前有内存 Writer，以及默认关闭的 Doris HTTP Stream Load Writer。Pipeline 不依赖本模块。Doris 物理表尚未获批，Writer 不保存原始报文正文，也还没有在 Company Doris 上验证。
 - `platform-pipeline`：流程编排和处理生命周期。只通过 Core 中的抽象组织流程。不依赖 Connector、Transform、Quality、Writer 的实现，不依赖 Quartz 或 DolphinScheduler，不承担基础设施装配。当前没有 Pipeline 实现。
 - `app-admin`：管理端应用。启动类是 `com.mtx.rdp.admin.AdminApplication`。不执行数据处理链路，不依赖 Worker。
 - `app-worker`：执行端应用。启动类是 `com.mtx.rdp.worker.WorkerApplication`。负责装配具体实现并连接 Pipeline 所需抽象。不把基础设施依赖推入 Core 或 Pipeline。当前启动类没有业务执行代码。

@@ -33,6 +33,18 @@ mtx:
       connection-timeout: 5s
       statement-timeout: 30s
       socket-timeout: 30s
+    doris:
+      writer:
+        enabled: false
+        fe-host: ${MTX_RDP_DORIS_FE_HOST:}
+        fe-http-port: ${MTX_RDP_DORIS_FE_HTTP_PORT:8030}
+        be-allowlist: ${MTX_RDP_DORIS_BE_ALLOWLIST:}
+        database: ${MTX_RDP_DORIS_WRITER_DATABASE:}
+        table: ${MTX_RDP_DORIS_WRITER_TABLE:}
+        username: ${MTX_RDP_DORIS_WRITER_USER:}
+        password: ${MTX_RDP_DORIS_WRITER_PASSWORD:}
+        request-timeout: ${MTX_RDP_DORIS_WRITER_TIMEOUT:30s}
+        max-batch-rows: ${MTX_RDP_DORIS_WRITER_MAX_BATCH:500}
     kafka:
       consumer:
         enabled: false
