@@ -142,6 +142,8 @@ sequenceDiagram
 
 进入路线中的 P1 之前，仍要单独授权夹具或开发链路的服务器访问。进入 P2 的真实 Doris 写入之前，仍要单独决定写入记录和列类型。当前内存回执不能作为这些授权已经存在的证据。
 
+2026-12-01 已另行完成一次 DEV_ONLY 手动链路验收。那次验收不改变本节的 P0 结论，也不代替写入记录和列类型决定。P2 边界见 [Stage C / P2 正式写入准入清单](Stage-C-P2-正式写入准入清单.md)。
+
 ## 8. 最终验收
 
 验收提交是 `c2991568a0b04c80ca6de40d4525e0289f044051`。GitHub Actions 运行 [46595295699](https://github.com/david606/mtx-data-platform/actions/runs/46595295699) 的 Maven verify 已完成，结论是 success。该作业执行 `./mvnw -B clean verify`，`BUILD SUCCESS`。模块合计 418 个测试，失败 0，错误 0，跳过 3。跳过项是既有的 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris Writer 验收。这次验收没有另起本地构建。

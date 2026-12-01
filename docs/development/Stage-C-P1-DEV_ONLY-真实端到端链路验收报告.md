@@ -159,22 +159,28 @@ Doris FE `SHOW FRONTENDS` 为 `doris-4.0.7-rc02-35854e7e92a`，Host 上的 HTTP 
 
 ## 12. 失败项、限制和遗留问题
 
-没有失败项。
+Company 实链路本身没有失败项。下面的限制继续有效，不因结论 PASS 而取消。
 
-限制：
-
+- 成功路径在写入前调用了 MySQL 与 Doris 的 `applySchema()`。二者只对 `mtx_rdp_dev_only` 执行 `CREATE TABLE IF NOT EXISTS`。表在启动前已经存在，没有修改正式表结构。
 - Stream Load 实际重定向目标是 NOT_CHECKED。
 - Doris 表副本数与脚本中的 `replication_num = 2` 不同，本轮没有改表。
 - Company MySQL 实际版本是 `8.0.4-rc-log`。
 - 位点变化只证明这次单条提交，不证明 exactly-once。
 - 契约来自代码内固定夹具，不是正式契约目录。
-- 本轮数据仍保留在 DEV_ONLY 表和 Topic 中。
+- 本轮数据仍保留在 DEV_ONLY 表和 Topic 中，没有执行全表清理。
+- 这次是手动单次运行 `DevOnlyChainMain`。正式 `WorkerApplication` 的后台轮询、持续消费、调度和长期运行没有验收。
+- P2 正式 Doris 写入尚未获得授权。
+- GitHub Actions 的 ACL 测试失败是非阻断遗留问题，见第 15 节。它不是安全测试通过。
 
 ## 13. 最终验收结论
 
-P1 PASS。
+P1 单次 DEV_ONLY 端到端链路 PASS。
 
-Kafka 消息、MySQL 原文、任务、执行记录、夹具契约结果、Doris 结果和 `COMPLETED` 终态使用同一组标识关联。Doris 结果存在，任务状态也已成功。
+验收范围只包括这一次手动链路：Kafka DEV_ONLY 消息、MySQL 原文、Task 与 Task Run、夹具契约解析、Doris DEV_ONLY 结果，以及两侧完成状态。Kafka 消息、原文、任务、执行记录、夹具契约结果、Doris 结果和 `COMPLETED` 终态使用同一组标识关联。
+
+未覆盖范围：正式 Worker 长期运行、正式契约目录、正式标准化、正式质量规则、正式 Doris 表和正式写入。手动运行 `DevOnlyChainMain` 不是 `WorkerApplication` 长期运行验收。
+
+P1 关闭条件是上述单次证据和这些限制同时成立。GitHub Actions 通过不是关闭条件。
 
 ## 14. 构建与测试
 
@@ -186,3 +192,28 @@ Kafka 消息、MySQL 原文、任务、执行记录、夹具契约结果、Doris
 - 合计 430 个测试，失败 0，错误 0，跳过 3。
 
 跳过的是 `DevOnlyKafkaLiveTest`、`DorisWriterAcceptanceTest` 和 `DevOnlyRawPayloadProbeLiveTest`。本轮 Company 实链路不由这三个测试执行。
+
+## 15. P1 收尾与非阻断 CI 遗留
+
+收尾日期：2026-12-01。收尾没有重新发送消息，没有再跑实链路，也没有修改 `.env` 或测试代码。
+
+| 项 | 结果 |
+| --- | --- |
+| 单次链路证据 | 第 5 节至第 10 节仍有效。P1 单次验收可以关闭 |
+| 正式 Worker | 未验收 |
+| P2 正式写入 | 未授权。准入清单见 [Stage C / P2 正式写入准入清单](Stage-C-P2-正式写入准入清单.md) |
+
+GitHub Actions 运行 [46606801569](https://github.com/david606/mtx-data-platform/actions/runs/46606801569) 和 [46608940802](https://github.com/david606/mtx-data-platform/actions/runs/46608940802) 都是 `failure`。两次都停在 `DevOnlyChainLaunchScriptTest.rejectsAclOnOwnerOnlyFile`。Ubuntu 上 `chmod +a` 退出码是 1，测试期望 0，因此失败发生在准备 ACL 文件时，脚本的 Linux ACL 拒绝逻辑没有被这次作业执行到。
+
+这不是 ACL 安全测试通过。macOS 本地验证不能代替 Ubuntu 上的这项测试。本轮不修改该测试，也不把 GitHub Actions 写成通过。该失败不推翻已经记录的 Company 单次链路证据，也不授权开始 P2。
+
+## 16. 收尾时的本地构建
+
+命令：`./mvnw -B clean verify`。
+
+- 退出码：0。
+- 结果：`BUILD SUCCESS`。
+- 完成时间：2026-12-01 16:50:38 +0800，耗时 02:01。
+- 合计 430 个测试，失败 0，错误 0，跳过 3。
+
+这次本地结果包含 `DevOnlyChainLaunchScriptTest` 的 12 个测试。它只说明当前 macOS 上 ACL 夹具能够准备出来，不能把 Ubuntu 作业写成通过。

@@ -83,7 +83,9 @@ public final class DorisStreamLoadWriter {
         if (label == null || label.isBlank() || body == null) {
             throw new IllegalArgumentException("Stream Load 标签和正文不能为空");
         }
+
         URI uri = URI.create("http://" + feHost + ":" + feHttpPort + "/api/" + database + "/" + table + "/_stream_load");
+
         try {
             HttpResponse<byte[]> response = send(uri, label, body);
             if (isRedirect(response.statusCode())) {
@@ -93,7 +95,9 @@ public final class DorisStreamLoadWriter {
                 }
                 response = send(acceptedTarget(location.get()), label, body);
             }
+
             return interpret(response);
+
         } catch (RedirectRejected rejected) {
             return DorisStreamLoadResult.failure(0, "", rejected.getMessage());
         } catch (InterruptedException exception) {
@@ -155,13 +159,16 @@ public final class DorisStreamLoadWriter {
         String status = jsonString(body, "Status");
         long loaded = jsonLong(body, "NumberLoadedRows");
         long filtered = jsonLong(body, "NumberFilteredRows");
+
         boolean success = response.statusCode() == 200
             && "Success".equals(status)
             && loaded >= 1
             && filtered == 0;
+
         if (success) {
             return new DorisStreamLoadResult(true, response.statusCode(), status, loaded, filtered, "");
         }
+
         String message = jsonString(body, "Message");
         if (message.isBlank()) {
             message = jsonString(body, "msg");
@@ -169,6 +176,7 @@ public final class DorisStreamLoadWriter {
         if (message.isBlank()) {
             message = "Doris 没有返回成功状态";
         }
+
         return new DorisStreamLoadResult(false, response.statusCode(), status, loaded, filtered, message);
     }
 
