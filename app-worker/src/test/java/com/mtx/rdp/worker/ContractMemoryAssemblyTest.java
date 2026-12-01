@@ -34,10 +34,10 @@ class ContractMemoryAssemblyTest {
         assertEquals(PipelineOutcome.SUCCEEDED, result.outcome());
         assertEquals("cv-1", result.contractVersionId());
         assertEquals(1, writer.stored().size());
-        assertEquals("order=1", writer.stored().get(0).structuredText());
-        assertEquals("store-a", writer.stored().get(0).sourceName());
-        assertEquals(result.executionId(), writer.stored().get(0).executionId());
-        assertArrayEquals(raw, writer.stored().get(0).rawPayload());
+        assertEquals("order=1", writer.stored().getFirst().structuredText());
+        assertEquals("store-a", writer.stored().getFirst().sourceName());
+        assertEquals(result.executionId(), writer.stored().getFirst().executionId());
+        assertArrayEquals(raw, writer.stored().getFirst().rawPayload());
     }
 
     @Test

@@ -53,6 +53,7 @@ public record DorisOdsIndexRecord(
         if (message == null) {
             throw new IllegalArgumentException("原文消息不能为空");
         }
+
         return new DorisOdsIndexRecord(
                 message.ingestionId(),
                 message.sourceSystem(),
@@ -75,6 +76,7 @@ public record DorisOdsIndexRecord(
         if (stored == null) {
             throw new IllegalArgumentException("已保存原文不能为空");
         }
+
         return new DorisOdsIndexRecord(
                 stored.ingestionId(),
                 stored.sourceSystem(),

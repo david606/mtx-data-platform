@@ -11,9 +11,9 @@ import java.util.List;
  * </pre>
  */
 public record ContractSnapshot(
-        String snapshotId,
-        ContractFamilyId contractFamilyId,
-        List<SnapshotContractVersionEntry> entries) {
+    String snapshotId,
+    ContractFamilyId contractFamilyId,
+    List<SnapshotContractVersionEntry> entries) {
 
     public ContractSnapshot {
         if (snapshotId == null || snapshotId.isBlank()) {
@@ -25,12 +25,14 @@ public record ContractSnapshot(
         if (entries == null) {
             throw new IllegalArgumentException("已固定快照的候选条目不能为空引用");
         }
+
         List<SnapshotContractVersionEntry> copied = List.copyOf(entries);
         for (SnapshotContractVersionEntry entry : copied) {
             if (!snapshotId.equals(entry.snapshotId())) {
                 throw new IllegalArgumentException("候选条目的 snapshotId 与已固定 snapshotId 不一致");
             }
         }
+
         entries = copied;
     }
 }
