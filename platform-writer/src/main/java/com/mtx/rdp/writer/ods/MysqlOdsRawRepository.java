@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
  * <pre>
  * 1. 不建库，不建表，不使用 root，也不接受业务库和 DEV_ONLY 库。
  * 2. 同一条 INSERT 写入正文、长度、格式和 SHA-256。摘要在写入前重算，不一致则不写。
- * 3. 来源系统加来源消息号冲突时不覆盖。摘要一致返回已有行，不一致返回冲突。
+ * 3. 来源系统加来源消息号冲突时不覆盖。正文和索引元数据都一致才返回已有行，否则返回冲突。
  * 4. 插入失败且回滚成功是明确失败。提交或回滚失败是结果未知，之后不再访问该连接。
  * 5. 状态更新只改一行，并且必须匹配调用方给出的当前状态。
  * </pre>
@@ -45,7 +45,9 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
             "sys",
             "mtx_rdp_dev_only");
 
-    private static final int DUPLICATE_KEY = 1062;
+    private static final int DUPLICATE_ENTRY = 1062;
+
+    private static final int DUPLICATE_ENTRY_WITH_KEY_NAME = 1586;
 
     private static final String DIGEST_ALGORITHM = "SHA-256";
 
@@ -108,7 +110,7 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
         try {
             insertRow(message, payload);
         } catch (SQLException exception) {
-            if (isDuplicate(exception)) {
+            if (isDuplicateEntry(exception)) {
                 if (!rollback()) {
                     return new OdsRawSaveResult.CommitUnknown("重复消息回滚失败，提交结果未知");
                 }
@@ -225,11 +227,13 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
                 if (rows.next()) {
                     return new OdsRawSaveResult.DefiniteFailure("同一个来源消息读到多行");
                 }
-                if (stored.payloadSha256().equals(message.payloadSha256())
-                        && Arrays.equals(stored.payload(), payload)) {
-                    return new OdsRawSaveResult.Existing(stored);
+                if (!stored.payloadSha256().equals(message.payloadSha256()) || !Arrays.equals(stored.payload(), payload)) {
+                    return new OdsRawSaveResult.Conflict(message.ingestionId(), "同一个来源消息的正文摘要不一致");
                 }
-                return new OdsRawSaveResult.Conflict(message.ingestionId(), "同一个来源消息的正文摘要不一致");
+                if (!stored.sameBodyAndIndexMetadata(message)) {
+                    return new OdsRawSaveResult.Conflict(message.ingestionId(), "同一个来源消息的索引元数据不一致");
+                }
+                return new OdsRawSaveResult.Existing(stored);
             }
         } catch (SQLException exception) {
             return new OdsRawSaveResult.CommitUnknown("重复消息读取失败，提交结果未知");
@@ -325,8 +329,9 @@ public final class MysqlOdsRawRepository implements OdsRawRepository {
         }
     }
 
-    private static boolean isDuplicate(SQLException exception) {
-        return exception.getErrorCode() == DUPLICATE_KEY || "23000".equals(exception.getSQLState());
+    private static boolean isDuplicateEntry(SQLException exception) {
+        int code = exception.getErrorCode();
+        return code == DUPLICATE_ENTRY || code == DUPLICATE_ENTRY_WITH_KEY_NAME;
     }
 
     private static String sha256(byte[] payload) {

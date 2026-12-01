@@ -37,6 +37,24 @@ public record OdsStoredRaw(
         payload = payload.clone();
     }
 
+    /**
+     * 正文和索引元数据都与已保存行一致。接收时间只比较到毫秒，与 DATETIME(3) 相同。
+     */
+    public boolean sameBodyAndIndexMetadata(OdsRawMessage message) {
+        if (message == null) {
+            return false;
+        }
+        return sourceSystem.equals(message.sourceSystem())
+                && sourceMessageId.equals(message.sourceMessageId())
+                && sourceEventId.equals(message.sourceEventId())
+                && storeId.equals(message.storeId())
+                && messageType.equals(message.messageType())
+                && payloadFormat.equals(message.payloadFormat())
+                && receivedAt.toEpochMilli() == message.receivedAt().toEpochMilli()
+                && payloadSha256.equals(message.payloadSha256())
+                && Arrays.equals(payload, message.payload());
+    }
+
     @Override
     public boolean equals(Object other) {
         if (!(other instanceof OdsStoredRaw stored)) {

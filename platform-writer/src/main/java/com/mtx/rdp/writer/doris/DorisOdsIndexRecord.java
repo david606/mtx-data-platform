@@ -2,6 +2,7 @@ package com.mtx.rdp.writer.doris;
 
 import com.mtx.rdp.core.ods.OdsIngestionId;
 import com.mtx.rdp.core.ods.OdsRawMessage;
+import com.mtx.rdp.core.ods.OdsStoredRaw;
 
 import java.time.Instant;
 import java.util.regex.Pattern;
@@ -64,6 +65,28 @@ public record DorisOdsIndexRecord(
                 message.payloadByteLength(),
                 message.payloadSha256(),
                 message.rawPayloadReference(),
+                ingestionStatus);
+    }
+
+    /**
+     * 重复消息的索引只使用已经提交的原文行，不采用本次消息里的门店、事件号或接收时间。
+     */
+    public static DorisOdsIndexRecord fromStored(OdsStoredRaw stored, String ingestionStatus) {
+        if (stored == null) {
+            throw new IllegalArgumentException("已保存原文不能为空");
+        }
+        return new DorisOdsIndexRecord(
+                stored.ingestionId(),
+                stored.sourceSystem(),
+                stored.sourceMessageId(),
+                stored.sourceEventId(),
+                stored.storeId(),
+                stored.messageType(),
+                stored.receivedAt(),
+                stored.payloadFormat(),
+                stored.payloadByteLength(),
+                stored.payloadSha256(),
+                stored.rawPayloadReference(),
                 ingestionStatus);
     }
 }

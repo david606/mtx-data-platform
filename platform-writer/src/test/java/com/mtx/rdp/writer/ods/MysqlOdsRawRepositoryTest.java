@@ -33,7 +33,7 @@ class MysqlOdsRawRepositoryTest {
     void storesCompleteUtf8BodyAndDigest() {
         Script script = new Script();
         byte[] payload = "甲\n\"é".getBytes(StandardCharsets.UTF_8);
-        OdsRawMessage message = message(payload, "evt-1");
+        OdsRawMessage message = message(payload, "evt-1", "store-1", "order.created");
 
         OdsRawSaveResult.Inserted inserted = assertInstanceOf(
                 OdsRawSaveResult.Inserted.class, repository(script).insert(message));
@@ -49,21 +49,40 @@ class MysqlOdsRawRepositoryTest {
     }
 
     @Test
-    void sameSourceMessageDoesNotOverwriteAndDifferentBodyConflicts() {
+    void sameSourceMessageKeepsStoredMetadataAndDifferentBodyConflicts() {
         Script script = new Script();
         MysqlOdsRawRepository repository = repository(script);
-        OdsRawMessage first = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1");
+        OdsRawMessage first = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created");
         repository.insert(first);
 
         OdsRawSaveResult.Existing existing = assertInstanceOf(
-                OdsRawSaveResult.Existing.class, repository.insert(message(first.payload(), "evt-2")));
-        OdsRawSaveResult.Conflict conflict = assertInstanceOf(
-                OdsRawSaveResult.Conflict.class, repository.insert(message("beta".getBytes(StandardCharsets.UTF_8), "evt-3")));
+                OdsRawSaveResult.Existing.class, repository.insert(first));
+        OdsRawSaveResult.Conflict metadata = assertInstanceOf(
+                OdsRawSaveResult.Conflict.class,
+                repository.insert(message(first.payload(), "evt-2", "store-2", "order.updated")));
+        OdsRawSaveResult.Conflict body = assertInstanceOf(
+                OdsRawSaveResult.Conflict.class,
+                repository.insert(message("beta".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created")));
 
         assertEquals(first.ingestionId(), existing.stored().ingestionId());
-        assertArrayEquals(first.payload(), existing.stored().payload());
-        assertEquals(first.ingestionId(), conflict.ingestionId());
+        assertEquals("store-1", existing.stored().storeId());
+        assertEquals("evt-1", existing.stored().sourceEventId());
+        assertEquals(first.ingestionId(), metadata.ingestionId());
+        assertEquals(first.ingestionId(), body.ingestionId());
+        assertEquals("store-1", read(repository, first.ingestionId()).storeId());
         assertEquals(1, script.rows.size());
+    }
+
+    @Test
+    void integrityViolationIsNotADuplicateEntry() {
+        Script script = new Script();
+        script.insertError = new SQLException("foreign key", "23000", 1452);
+
+        OdsRawSaveResult result = repository(script).insert(message(
+                "alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created"));
+
+        assertInstanceOf(OdsRawSaveResult.DefiniteFailure.class, result);
+        assertEquals(0, script.rows.size());
     }
 
     @Test
@@ -71,20 +90,20 @@ class MysqlOdsRawRepositoryTest {
         Script failed = new Script();
         failed.insertError = new SQLException("denied", "HY000", 1142);
         assertInstanceOf(OdsRawSaveResult.DefiniteFailure.class,
-                repository(failed).insert(message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1")));
+                repository(failed).insert(message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created")));
         assertEquals(0, failed.rows.size());
 
         Script unknown = new Script();
         unknown.commitError = new SQLException("commit");
         assertInstanceOf(OdsRawSaveResult.CommitUnknown.class,
-                repository(unknown).insert(message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1")));
+                repository(unknown).insert(message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created")));
     }
 
     @Test
     void statusUpdateRequiresTheExpectedState() {
         Script script = new Script();
         MysqlOdsRawRepository repository = repository(script);
-        OdsRawMessage message = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1");
+        OdsRawMessage message = message("alpha".getBytes(StandardCharsets.UTF_8), "evt-1", "store-1", "order.created");
         repository.insert(message);
 
         assertInstanceOf(OdsStatusResult.Updated.class, repository.updateStatus(
@@ -110,9 +129,9 @@ class MysqlOdsRawRepositoryTest {
         return new MysqlOdsRawRepository(script.open(), "mtx_rdp_ods", "ods_raw_message");
     }
 
-    private static OdsRawMessage message(byte[] payload, String eventId) {
+    private static OdsRawMessage message(byte[] payload, String eventId, String storeId, String messageType) {
         return new OdsRawMessage(
-                "pos", "msg-1", eventId, "store-1", "order.created",
+                "pos", "msg-1", eventId, storeId, messageType,
                 Instant.parse("2026-12-01T02:03:04.005Z"), OdsRawMessage.FORMAT_UTF8, payload);
     }
 

@@ -2,7 +2,6 @@ package com.mtx.rdp.worker.ods;
 
 import com.mtx.rdp.messaging.kafka.KafkaConsumerConfigurations;
 import com.mtx.rdp.messaging.kafka.NonCommittingKafkaPoller;
-import com.mtx.rdp.worker.doris.DorisWriterProperties;
 import com.mtx.rdp.writer.doris.DorisBackend;
 import com.mtx.rdp.writer.doris.DorisOdsIndexWriter;
 import com.mtx.rdp.writer.doris.DorisWriterSettings;
@@ -32,7 +31,7 @@ import org.springframework.context.annotation.Configuration;
  * 装配可选的 ODS 摄取。默认不创建连接，也不启动后台消费。
  */
 @Configuration
-@EnableConfigurationProperties({OdsIngestionProperties.class, DorisWriterProperties.class})
+@EnableConfigurationProperties(OdsIngestionProperties.class)
 public class OdsIngestionConfiguration {
 
     @Bean(destroyMethod = "close")
@@ -57,8 +56,8 @@ public class OdsIngestionConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "mtx.rdp.ods.ingestion", name = "enabled", havingValue = "true")
-    public DorisOdsIndexWriter odsIndexWriter(OdsIngestionProperties properties, DorisWriterProperties doris) {
-        return DorisOdsIndexWriter.open(indexSettings(properties, doris));
+    public DorisOdsIndexWriter odsIndexWriter(OdsIngestionProperties properties) {
+        return DorisOdsIndexWriter.open(indexSettings(properties));
     }
 
     @Bean
@@ -130,25 +129,18 @@ public class OdsIngestionConfiguration {
         }
     }
 
-    private static DorisWriterSettings indexSettings(OdsIngestionProperties properties, DorisWriterProperties doris) {
-        if (doris.getFeHost() == null || doris.getFeHost().isBlank()
-                || doris.getDatabase() == null || doris.getDatabase().isBlank()
-                || doris.getUsername() == null || doris.getUsername().isBlank()
-                || doris.getPassword() == null || doris.getPassword().isBlank()
-                || doris.getBeAllowlist() == null || doris.getBeAllowlist().isBlank()) {
-            throw new IllegalStateException("ODS Doris 索引配置不完整");
-        }
-        List<DorisBackend> backends = DorisWriterSettings.parseBackends(doris.getBeAllowlist());
+    private static DorisWriterSettings indexSettings(OdsIngestionProperties properties) {
+        List<DorisBackend> backends = DorisWriterSettings.parseBackends(properties.getDorisBeAllowlist());
         return new DorisWriterSettings(
-                doris.getFeHost(),
-                doris.getFeHttpPort(),
-                doris.getDatabase(),
+                properties.getDorisFeHost(),
+                properties.getDorisFeHttpPort(),
+                properties.getDorisDatabase(),
                 properties.getIndexTable(),
-                doris.getUsername(),
-                doris.getPassword(),
+                properties.getDorisUsername(),
+                properties.getDorisPassword(),
                 backends,
-                doris.getRequestTimeout(),
-                doris.getMaxBatchRows());
+                properties.getDorisRequestTimeout(),
+                properties.getDorisMaxBatchRows());
     }
 
     private static Connection openDriverManager(OdsIngestionProperties properties) {

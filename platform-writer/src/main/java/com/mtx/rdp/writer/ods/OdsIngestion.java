@@ -15,8 +15,9 @@ import com.mtx.rdp.writer.doris.DorisWriteOutcome;
  * <pre>
  * 1. Doris 调用使用已有的 ingestion_id 作为标签。
  * 2. MySQL 没有成功提交时不调用 Doris。
- * 3. 索引已确认或结果未知时，重复消息不再调用 Doris。
- * 4. 明确索引失败保留正文，后续仍用同一个身份。
+ * 3. 重复消息的索引只使用 MySQL 已保存的元数据。本次消息不能改写它。
+ * 4. 索引已确认或结果未知时不再调用 Doris。明确失败只沿用原身份重试。
+ * 5. 没有跨进程锁。两个 Worker 仍可能同时发出同一次加载。
  * </pre>
  */
 public final class OdsIngestion {
@@ -52,49 +53,78 @@ public final class OdsIngestion {
         OdsStoredRaw stored = saved instanceof OdsRawSaveResult.Inserted inserted
                 ? inserted.stored()
                 : ((OdsRawSaveResult.Existing) saved).stored();
+        if (saved instanceof OdsRawSaveResult.Existing && !stored.sameBodyAndIndexMetadata(message)) {
+            return new OdsIngestionResult(
+                    OdsIngestionResult.Kind.CONFLICT, stored.ingestionId(), "同一个来源消息的索引元数据不一致", false);
+        }
         if (stored.status() == OdsIngestionStatus.INDEXED) {
             return new OdsIngestionResult(OdsIngestionResult.Kind.ALREADY_INDEXED, stored.ingestionId(), "索引已经确认", false);
         }
         if (stored.status() == OdsIngestionStatus.INDEX_UNKNOWN) {
             return new OdsIngestionResult(
-                    OdsIngestionResult.Kind.REPLAY_BLOCKED, stored.ingestionId(), "索引结果未知，禁止换身份重放", false);
+                    OdsIngestionResult.Kind.REPLAY_BLOCKED, stored.ingestionId(), "索引结果未知，禁止自动重放", false);
         }
-        return publish(message, stored.status());
+        if (stored.status() != OdsIngestionStatus.BODY_STORED && stored.status() != OdsIngestionStatus.INDEX_FAILED) {
+            return new OdsIngestionResult(
+                    OdsIngestionResult.Kind.CONFLICT, stored.ingestionId(), "原文状态不能发布索引", false);
+        }
+        return publish(stored);
     }
 
     public OdsRawReadResult association(String ingestionId) {
         return repository.findByIngestionId(ingestionId);
     }
 
-    private OdsIngestionResult publish(OdsRawMessage message, OdsIngestionStatus expected) {
-        DorisWriteOutcome outcome = indexPublisher.publish(DorisOdsIndexRecord.fromMessage(message, PUBLISHED));
+    private OdsIngestionResult publish(OdsStoredRaw stored) {
+        DorisWriteOutcome outcome = indexPublisher.publish(DorisOdsIndexRecord.fromStored(stored, PUBLISHED));
         if (outcome instanceof DorisWriteOutcome.Succeeded) {
-            return afterDoris(message, expected, OdsIngestionStatus.INDEXED, OdsIngestionResult.Kind.INDEXED, "索引已写入");
+            return recordKnownSuccess(stored);
         }
         if (outcome instanceof DorisWriteOutcome.Failed failed) {
-            return afterDoris(message, expected, OdsIngestionStatus.INDEX_FAILED,
-                    OdsIngestionResult.Kind.INDEX_FAILED, failed.detail());
+            return recordStatus(stored, OdsIngestionStatus.INDEX_FAILED, OdsIngestionResult.Kind.INDEX_FAILED, failed.detail());
         }
         String detail = outcome instanceof DorisWriteOutcome.Unknown unknown
                 ? unknown.detail()
                 : ((DorisWriteOutcome.Partial) outcome).detail();
-        return afterDoris(message, expected, OdsIngestionStatus.INDEX_UNKNOWN,
-                OdsIngestionResult.Kind.INDEX_UNKNOWN, detail);
+        return recordStatus(stored, OdsIngestionStatus.INDEX_UNKNOWN, OdsIngestionResult.Kind.INDEX_UNKNOWN, detail);
     }
 
-    private OdsIngestionResult afterDoris(
-            OdsRawMessage message,
-            OdsIngestionStatus expected,
-            OdsIngestionStatus next,
-            OdsIngestionResult.Kind kind,
-            String detail) {
-        OdsStatusResult updated = repository.updateStatus(message.ingestionId(), expected, next);
+    private OdsIngestionResult recordKnownSuccess(OdsStoredRaw stored) {
+        OdsStatusResult updated = repository.updateStatus(
+                stored.ingestionId(), stored.status(), OdsIngestionStatus.INDEXED);
         if (updated instanceof OdsStatusResult.Updated) {
-            return new OdsIngestionResult(kind, message.ingestionId(), detail, true);
+            return new OdsIngestionResult(OdsIngestionResult.Kind.INDEXED, stored.ingestionId(), "索引已写入", true);
         }
-        String statusDetail = updated instanceof OdsStatusResult.CommitUnknown unknown
-                ? unknown.detail()
-                : ((OdsStatusResult.DefiniteFailure) updated).detail();
-        return new OdsIngestionResult(OdsIngestionResult.Kind.STATUS_UNKNOWN, message.ingestionId(), statusDetail, true);
+        if (updated instanceof OdsStatusResult.CommitUnknown) {
+            return new OdsIngestionResult(
+                    OdsIngestionResult.Kind.STATUS_UNKNOWN,
+                    stored.ingestionId(),
+                    "索引已写入，但状态提交结果未知，本次不再发布",
+                    true);
+        }
+        OdsStatusResult blocked = repository.updateStatus(
+                stored.ingestionId(), stored.status(), OdsIngestionStatus.INDEX_UNKNOWN);
+        if (blocked instanceof OdsStatusResult.Updated) {
+            return new OdsIngestionResult(
+                    OdsIngestionResult.Kind.REPLAY_BLOCKED,
+                    stored.ingestionId(),
+                    "索引已写入，状态未能记为已确认，已禁止自动重放",
+                    true);
+        }
+        return new OdsIngestionResult(
+                OdsIngestionResult.Kind.STATUS_UNKNOWN,
+                stored.ingestionId(),
+                "索引已写入，状态未能禁止自动重放",
+                true);
+    }
+
+    private OdsIngestionResult recordStatus(
+            OdsStoredRaw stored, OdsIngestionStatus next, OdsIngestionResult.Kind kind, String detail) {
+        OdsStatusResult updated = repository.updateStatus(stored.ingestionId(), stored.status(), next);
+        if (updated instanceof OdsStatusResult.Updated) {
+            return new OdsIngestionResult(kind, stored.ingestionId(), detail, true);
+        }
+        return new OdsIngestionResult(
+                OdsIngestionResult.Kind.STATUS_UNKNOWN, stored.ingestionId(), "索引结果未能写回原文状态", true);
     }
 }

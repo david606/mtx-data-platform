@@ -1,15 +1,15 @@
 # ODS 第一阶段模型与持久化链路实施报告
 
-状态：代码和自动化测试已完成。Company Doris 只完成了连通性检查，非 root 账号认证失败。下面的 DDL 是待授权草案，没有执行。没有实写。
+状态：一致性修复和自动化测试已完成。Company 环境仍未完成真实验收。下面的 DDL 是待授权草案，没有执行。没有实写。
 
-基线是 `e59843eceb6d514e5520f2deadc9bbb57955ff19`。ADR-0005 仍只接受 MySQL 8.0.46 与 Doris 4.0.7 的服务器版本，不包含已批准物理表。本报告不把草案写成已批准模型，也不把原始正文写入 Doris。
+本轮基线是 `714b88e91f1bd3dded080d31fa6a0c1630588387`。ADR-0005 仍只接受 MySQL 8.0.46 与 Doris 4.0.7 的服务器版本，不包含已批准物理表。本报告不把草案写成已批准模型，也不把原始正文写入 Doris。
 
 ## 1. 已实现与未实现
 
 | 分类 | 内容 |
 | --- | --- |
-| 已实现代码 | ODS 原文模型、MySQL 仓库、Doris 索引 Writer、可选 Kafka 摄取。默认关闭 |
-| 已通过自动化测试 | `./mvnw -B clean verify` 在 Temurin 25.0.5.1+2 上 `BUILD SUCCESS`，384 个测试，0 失败，3 个跳过 |
+| 已实现代码 | ODS 原文模型、MySQL 仓库、Doris 索引 Writer、可选 Kafka 摄取。重复消息的索引使用已保存行。默认关闭 |
+| 已通过自动化测试 | 见第 7 节。测试不连接 Company MySQL 或 Doris |
 | Company 环境已验证 | `192.168.1.50:9030` 与 `:8030` 可连接。未认证 `GET /` 返回 `HTTP/1.1 200 OK` |
 | 需要 DBA 授权 | 非 root 账号从 `192.168.1.85` 登录返回 `1045`。库、表、BE 和副本数都未读到。第 6 节 SQL 未执行 |
 | 尚未完成 | Company 实写、FE 版本读取、`SHOW DATABASES`、`SHOW BACKENDS`、物理库表、Offset 提交和后台持续消费 |
@@ -41,14 +41,15 @@ sequenceDiagram
     participant FE as Doris FE HTTP [外部]
     Kafka->>Model: 校验信封并生成 ingestion_id
     Kafka->>MySQL: 插入完整正文、长度、格式和 SHA-256
-    alt MySQL 明确失败、提交未知或正文冲突
-        MySQL-->>Kafka: 停止，不调用 Doris
+    alt MySQL 明确失败、提交未知、正文冲突或元数据冲突
+        MySQL-->>Kafka: 停止，不调用 Doris [修改]
     else 已索引或索引结果未知
         MySQL-->>Kafka: 返回已有 ingestion_id，不重放
-    else 正文已提交且允许发布
-        Kafka->>Doris: 用同一个 ingestion_id 写索引 [新增]
+    else 正文已提交且状态允许发布
+        Kafka->>Doris: 用已保存行和同一个 ingestion_id 写索引 [修改]
         Doris->>FE: 一次 Stream Load，不含正文
         Doris-->>MySQL: 写回 INDEXED、INDEX_FAILED 或 INDEX_UNKNOWN
+        Note over MySQL: 已知成功但状态未能记为 INDEXED 时，改为 INDEX_UNKNOWN，禁止下一次自动发布
     end
 ```
 
@@ -66,19 +67,39 @@ sequenceDiagram
 
 对既有 DEV_ONLY 和默认 Kafka Pipeline 没有影响。
 
-## 3. 身份与重复边界
+## 3. 身份契约与重复边界
 
-`ingestion_id` 是 `ods-` 加上 `source_system`、换行、`source_message_id` 的 SHA-256 小写十六进制。它不是 Pipeline 执行 UUID，也不包含 `source_event_id`。
+`ingestion_id` 的文本是 `ods-` 加上 64 位小写十六进制。输入是 `source_system`、一个换行、`source_message_id` 的 SHA-256。当前模型只接受 `[A-Za-z0-9_.:-]`，两边都不能包含换行，所以分隔符不能被其中一个字段吞掉。这只说明格式上不会因为拼接位置不同而算出同一个摘要。它不证明任何平台的消息号在业务上唯一或稳定。
 
-重复边界是 `source_system + source_message_id`：
+这个身份不是 `source_event_id`，也不是 Pipeline `executionId`。`source_event_id`、`store_id`、`message_type` 和 `received_at` 只进入索引内容。它们变化不会生成新的 `ingestion_id`。
 
-- 摘要和正文一致：返回已有行，不覆盖。
+`source_message_id` 要作为身份，必须在同一个 `source_system` 内同时满足两条尚未被业务证据确认的条件：同一条业务消息每次投递都给出同一个值；不同业务消息不会复用这个值。仓库里的四个平台证据还没有确认这样的字段：
+
+| 来源 | 现有证据 | 身份结论 |
+| --- | --- | --- |
+| 富智云，含 POS 堂食 | 旧存储来源编号 1。唯一键是来源加正文 SHA-256，不是消息号 | 未确认稳定消息身份 |
+| 淘宝闪购 / 饿了么 | 旧存储来源编号 2。同一套来源加摘要唯一键 | 未确认稳定消息身份 |
+| 美团外卖 | 旧存储来源编号 3。回调和订单详情查询不是同一份字节 | 未确认稳定消息身份 |
+| 京东秒送 | 旧存储来源编号 4。回调表单和查询重序列化也不是同一份字节 | 未确认稳定消息身份 |
+
+证据来自 `docs/investigation/sc-1/SC-1原始报文最大字节数C专项调查报告.md` 和 `docs/development/SC-1-最大报文字节数C专项调查.md`。那些文档确认的是旧系统来源编号和 `(source_system, payload_sha256)` 唯一键，没有确认可供 V2 使用的消息号。因此本阶段不把任何一个平台字段宣布为正式业务身份。调用方若自行填入 `source_message_id`，只表示它接受上面的稳定性条件。
+
+重复边界仍是 `source_system + source_message_id`：
+
+- 正文、摘要、事件号、门店、消息类型和接收时间都一致：返回已有行，不覆盖。接收时间只比较到毫秒。
+- 正文相同但事件号、门店、消息类型或接收时间不同：返回 `CONFLICT`，不覆盖，不调用 Doris。同一个 `ingestion_id` 的索引内容保持为第一次成功保存的内容。
 - 已是 `INDEXED`：不再调用 Doris。
-- 已是 `INDEX_UNKNOWN`：禁止换新身份重放。
-- 是 `BODY_STORED` 或 `INDEX_FAILED`：仍用原来的 `ingestion_id` 作为 Stream Load 标签。
-- 摘要不一致：冲突，不覆盖，不调用 Doris。
+- 已是 `INDEX_UNKNOWN`：禁止自动重放，包括不换新身份重放。
+- 是 `BODY_STORED` 或 `INDEX_FAILED`：只沿用原来的 `ingestion_id` 发布。索引字段来自 MySQL 已保存行，不来自本次 Kafka 消息。
+- 正文摘要不一致：冲突，不覆盖，不调用 Doris。
 
-MySQL 没有成功提交时不调用 Doris。Doris 明确失败时正文保留，状态改为 `INDEX_FAILED`。结果未知或部分成功改为 `INDEX_UNKNOWN`。状态写回本身未知时，本次不再发送第二次请求。
+MySQL 重复键只认错误码 1062 和 1586。其他 `SQLState 23000`，例如外键冲突，是明确写入失败，不读成已有行。
+
+Doris 明确失败时正文保留，状态改为 `INDEX_FAILED`，以后只允许用原身份重试。结果未知或部分成功改为 `INDEX_UNKNOWN`。索引已经成功但状态更新没有改到行时，再把状态写成 `INDEX_UNKNOWN`，下一次投递不再发布。状态提交结果未知时，本次调用不再发布第二次；如果那次提交实际没有生效，行仍可能停留在 `BODY_STORED`，另一次连接上的投递还会发布同一个 `ingestion_id`。这是已知限制。
+
+两个 Worker 同时看到同一条来源消息时，唯一键能挡住第二次正文插入，但不能挡住两次已经读到 `BODY_STORED` 或 `INDEX_FAILED` 的 Stream Load。本实现没有分布式锁，也不用 JVM 锁代替它。后到的同标签加载会按既有分类变成结果未知，再进入 `INDEX_UNKNOWN`。这不能写成恰好一次。
+
+没有新增自动恢复任务，没有自动换身份重放，也没有 Kafka Offset 提交。
 
 ## 4. Kafka 信封
 
@@ -99,11 +120,17 @@ MySQL 没有成功提交时不调用 Doris。Doris 明确失败时正文保留�
 
 关联查询按 `ingestion_id` 从 MySQL 读出正文、摘要、长度、格式、`raw_payload_reference` 和恢复状态。Doris 行使用同一个 `ingestion_id` 和 `raw_payload_reference`，不保存正文。
 
-开关是 `mtx.rdp.ods.ingestion.enabled`，默认 `false`。MySQL 库、账号、密码、Doris 索引表和 Kafka 地址都来自配置或环境变量。Company profile 的 MySQL 主机沿用 `192.168.1.50:3306`，Kafka 沿用 `192.168.1.51:9092`，Doris FE 与 BE 沿用现有 Writer 配置。库名不默认写成 `mtx_rdp_dev_only`。
+开关是 `mtx.rdp.ods.ingestion.enabled`，默认 `false`。Company profile 启动不创建 ODS Kafka Bean，也没有后台循环。`scripts/start-company.sh` 只导出四个 DEV_ONLY 账号变量，不读取 ODS 账号；ODS 关闭时这不影响启动。打开 ODS 前必须另行提供完整环境变量。
+
+ODS 的 Doris 地址、库、账号和表使用 `mtx.rdp.ods.ingestion` 自己的配置，不读取 `mtx.rdp.doris.writer.enabled`，也不复用 Pipeline Writer 的库、表和账号。Company profile 的主机仍是已有地址：MySQL `192.168.1.50:3306`，Kafka `192.168.1.51:9092`，Doris FE `192.168.1.50:8030`，BE `192.168.1.50:8040,192.168.1.51:8040`。库名、Topic、消费组和账号默认留空。打开后缺少任一项，或账号是 root，启动失败。不使用业务库，也不使用 `mtx_rdp_dev_only`。
+
+正文上限是模型常量 1048576 字节，也就是 1 MiB。配置没有另一个上限。MySQL 草案用同一数字做长度检查。
 
 ## 5. 建议 DDL
 
-以下语句未执行。字符集、排序规则和副本数都还不是 ADR-0005 已接受项。Doris 服务器版本以 ADR-0005 的 4.0.7 为草案依据，本轮没有从 FE 读到版本。`replication_num` 必须等 `SHOW BACKENDS` 后再填。不要在 `trade_flow`、`trade_warehouse`、`trade_analytics` 或 `mtx_rdp_dev_only` 中建这些对象。
+以下语句未执行。字符集、排序规则、分桶数、副本数和动态分区都还没有在 Company 集群上验证，也不是 ADR-0005 已接受项。Doris 服务器版本以 ADR-0005 的 4.0.7 为草案依据，本轮没有从 FE 读到版本。不要在 `trade_flow`、`trade_warehouse`、`trade_analytics` 或 `mtx_rdp_dev_only` 中建这些对象。
+
+Java 仓库的插入、查询和状态更新列，与下面 MySQL 列顺序一致：`ingestion_id`、`source_system`、`source_message_id`、`source_event_id`、`store_id`、`message_type`、`received_at`、`payload_format`、`payload_byte_length`、`payload_sha256`、`payload_body`、`ingestion_status`。主键和来源唯一键与重复判定一致。长度与模型上限一致。`DATETIME(3)` 对应毫秒比较。`LONGBLOB` 能装下 1 MiB，但列类型本身比 1 MiB 大；1 MiB 由模型和下面的检查共同限制。
 
 ```sql
 CREATE DATABASE IF NOT EXISTS mtx_rdp_ods
@@ -123,9 +150,12 @@ CREATE TABLE IF NOT EXISTS mtx_rdp_ods.ods_raw_message (
     payload_body LONGBLOB NOT NULL,
     ingestion_status VARCHAR(32) NOT NULL,
     PRIMARY KEY (ingestion_id),
-    UNIQUE KEY uk_ods_source_message (source_system, source_message_id)
+    UNIQUE KEY uk_ods_source_message (source_system, source_message_id),
+    CONSTRAINT chk_ods_payload_length CHECK (payload_byte_length BETWEEN 1 AND 1048576)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
+
+Doris Writer 输出的 JSON 字段与下表列名一致，不包含 `payload_body`。`raw_payload_reference` 只有 `ods-raw:` 加 68 字符身份这一种写法，所以草案长度是 76。分桶数和副本数保留占位符。动态分区没有写入，因为当前集群没有核验出适用的分区参数。
 
 ```sql
 CREATE DATABASE IF NOT EXISTS mtx_rdp;
@@ -141,24 +171,15 @@ CREATE TABLE IF NOT EXISTS mtx_rdp.ods_raw_message_index (
     payload_format VARCHAR(32) NOT NULL,
     payload_byte_length BIGINT NOT NULL,
     payload_sha256 CHAR(64) NOT NULL,
-    raw_payload_reference VARCHAR(256) NOT NULL,
+    raw_payload_reference VARCHAR(76) NOT NULL,
     ingestion_status VARCHAR(32) NOT NULL
 )
 DUPLICATE KEY(ingestion_id)
-PARTITION BY RANGE(received_at) ()
-DISTRIBUTED BY HASH(ingestion_id) BUCKETS 8
+DISTRIBUTED BY HASH(ingestion_id) BUCKETS <SHOW BACKENDS 后填写>
 PROPERTIES (
-    "replication_num" = "<SHOW BACKENDS 后填写>",
-    "dynamic_partition.enable" = "true",
-    "dynamic_partition.time_unit" = "DAY",
-    "dynamic_partition.start" = "-30",
-    "dynamic_partition.end" = "3",
-    "dynamic_partition.prefix" = "p",
-    "dynamic_partition.buckets" = "8"
+    "replication_num" = "<SHOW BACKENDS 后填写>"
 );
 ```
-
-动态分区和 8 个分桶没有在当前集群上验证。BE 少于副本数时不能按这个占位符建表。
 
 ## 6. 需要 DBA 执行的最小授权
 
@@ -179,7 +200,7 @@ CREATE USER 'mtx_rdp_ods'@'192.168.1.85' IDENTIFIED BY '<由 DBA 保管>';
 GRANT SELECT, INSERT, UPDATE ON mtx_rdp_ods.ods_raw_message TO 'mtx_rdp_ods'@'192.168.1.85';
 ```
 
-Doris 索引写入只授予目标表的 `LOAD_PRIV`：
+这个 Doris 账号只给 ODS 索引，不复用 Pipeline Writer 账号。索引写入只授予目标表的 `LOAD_PRIV`：
 
 ```sql
 CREATE USER 'mtx_rdp_ods_index'@'192.168.1.85' IDENTIFIED BY '<由 DBA 保管>';
@@ -192,17 +213,20 @@ GRANT LOAD_PRIV ON mtx_rdp.ods_raw_message_index TO 'mtx_rdp_ods_index'@'192.168
 
 | 类别 | 结果 |
 | --- | --- |
-| 模型与 JDBC 仓库 | `OdsRawMessageTest` 2 个，`MysqlOdsRawRepositoryTest` 5 个。覆盖完整正文、UTF-8、SHA-256、重复、冲突、明确失败和提交未知。使用脚本化 JDBC，没有连接 Company MySQL |
-| 摄取编排 | `OdsIngestionTest` 3 个。MySQL 失败不发布，Doris 明确失败保留正文，结果未知不重放，关联查询返回同一引用 |
+| 模型与 JDBC 仓库 | `OdsRawMessageTest`、`MysqlOdsRawRepositoryTest`。覆盖完整正文、UTF-8、SHA-256、相同元数据重复、元数据冲突、正文冲突、明确失败、提交未知，以及 `SQLState 23000` 但不是 1062 的完整性冲突。使用脚本化 JDBC，没有连接 Company MySQL |
+| 摄取编排 | `OdsIngestionTest`。MySQL 失败和提交未知不发布。相同正文下门店、事件号、消息类型或接收时间不同返回冲突且不发布。已索引、索引失败、结果未知和部分成功都沿用原身份。明确失败后的下一次仍用已保存元数据。成功后的状态更新失败会改成禁止重放，下一次不再发布 |
 | 本地 Doris HTTP | `DorisOdsIndexWriterTest` 2 个，外加既有 `DorisStructuredRecordWriterTest` 15 个。索引请求不含正文，Publish Timeout 禁止重放 |
 | Kafka 重复消费 | `OdsKafkaIngestionTest` 3 个。同一消息两次 `pollOnce` 只产生一次索引请求，`commitSync` 与 `commitAsync` 次数为 0。无效消息不入库。开关关闭不创建 Bean |
 | Company Doris 实写 | 未执行。既有验收测试继续跳过 |
 
-`./mvnw -B clean verify` 于 2026-12-01 执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 27，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 88，platform-pipeline 18，app-admin 29，app-worker 165 跳过 2。合计 384，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris 验收。
+`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 27，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 93，platform-pipeline 18，app-admin 29，app-worker 165 跳过 2。合计 389，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris 验收。本轮新增的一致性测试都在这 389 个里面，没有连接 Company 数据库。
 
-## 8. 尚未完成
+## 8. 已知限制与后续恢复
 
-1. DBA 授权后才能读取数据库列表、V2 库表、BE 存活和副本数，并决定是否执行第 5 节 DDL。
-2. Company MySQL 与 Company Doris 都还没有实写。
+1. DBA 授权后才能读取数据库列表、V2 库表、BE 存活和副本数，并决定是否执行第 5 节 DDL。分桶、副本和动态分区都还没有可填写的已验证数字。
+2. Company MySQL 与 Company Doris 都还没有实写。权限不足时不改用 root。
 3. Kafka Offset 提交策略未决，后台持续消费没有开启。
 4. 原文正文仍然不能进入 Doris。
+5. 状态提交未知时，不能证明 `INDEXED` 已经落库。另一次连接仍可能看到 `BODY_STORED` 并用原身份再发布一次。后续恢复应先按 `ingestion_id` 核对 MySQL 状态和 Doris 标签，再由人工决定是否重试。本阶段不自动做这件事。
+6. 多个 Worker 并发发布同一个标签没有分布式锁。后续若要恰好一次，需要单独设计跨进程互斥，不能用进程内锁代替。
+7. 四个平台的稳定消息身份仍待业务证据。在证据确认前，不把 `source_message_id` 写成正式业务主键。

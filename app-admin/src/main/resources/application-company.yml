@@ -53,7 +53,15 @@ mtx:
         mysql-table: ods_raw_message
         mysql-user: ${MTX_RDP_ODS_MYSQL_USER:}
         mysql-password: ${MTX_RDP_ODS_MYSQL_PASSWORD:}
+        doris-fe-host: 192.168.1.50
+        doris-fe-http-port: 8030
+        doris-be-allowlist: 192.168.1.50:8040,192.168.1.51:8040
+        doris-database: ${MTX_RDP_ODS_DORIS_DATABASE:}
         index-table: ${MTX_RDP_ODS_DORIS_INDEX_TABLE:}
+        doris-username: ${MTX_RDP_ODS_DORIS_USER:}
+        doris-password: ${MTX_RDP_ODS_DORIS_PASSWORD:}
+        doris-request-timeout: 30s
+        doris-max-batch-rows: 500
         bootstrap-servers: 192.168.1.51:9092
         topic: ${MTX_RDP_ODS_KAFKA_TOPIC:}
         group-id: ${MTX_RDP_ODS_KAFKA_GROUP:}

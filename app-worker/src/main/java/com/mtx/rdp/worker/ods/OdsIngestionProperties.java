@@ -32,6 +32,22 @@ public class OdsIngestionProperties {
 
     private String indexTable = "";
 
+    private String dorisFeHost = "";
+
+    private int dorisFeHttpPort;
+
+    private String dorisBeAllowlist = "";
+
+    private String dorisDatabase = "";
+
+    private String dorisUsername = "";
+
+    private String dorisPassword = "";
+
+    private Duration dorisRequestTimeout = Duration.ofSeconds(30);
+
+    private int dorisMaxBatchRows = 500;
+
     private String bootstrapServers = "";
 
     private String topic = "";
@@ -50,14 +66,20 @@ public class OdsIngestionProperties {
         }
         if (mysqlHost.isBlank() || mysqlDatabase.isBlank() || mysqlTable.isBlank()
                 || mysqlUser.isBlank() || mysqlPassword.isBlank() || indexTable.isBlank()
+                || dorisFeHost.isBlank() || dorisBeAllowlist.isBlank() || dorisDatabase.isBlank()
+                || dorisUsername.isBlank() || dorisPassword.isBlank()
                 || bootstrapServers.isBlank() || topic.isBlank() || groupId.isBlank()) {
             throw new IllegalStateException("ODS 摄取配置不完整");
         }
-        if (mysqlPort <= 0 || mysqlPort > 65535) {
-            throw new IllegalStateException("ODS MySQL 端口无效");
+        if ("root".equalsIgnoreCase(mysqlUser) || "root".equalsIgnoreCase(dorisUsername)) {
+            throw new IllegalStateException("ODS 账号不能使用 root");
+        }
+        if (mysqlPort <= 0 || mysqlPort > 65535 || dorisFeHttpPort <= 0 || dorisFeHttpPort > 65535) {
+            throw new IllegalStateException("ODS 端口无效");
         }
         if (!positive(mysqlConnectTimeout) || !positive(mysqlStatementTimeout) || !positive(mysqlSocketTimeout)
-                || !positive(pollTimeout) || !positive(requestTimeout) || maxPollRecords <= 0) {
+                || !positive(dorisRequestTimeout) || !positive(pollTimeout) || !positive(requestTimeout)
+                || maxPollRecords <= 0 || dorisMaxBatchRows <= 0) {
             throw new IllegalStateException("ODS 超时或拉取条数无效");
         }
     }
@@ -152,6 +174,70 @@ public class OdsIngestionProperties {
 
     public void setIndexTable(String indexTable) {
         this.indexTable = indexTable;
+    }
+
+    public String getDorisFeHost() {
+        return dorisFeHost;
+    }
+
+    public void setDorisFeHost(String dorisFeHost) {
+        this.dorisFeHost = dorisFeHost;
+    }
+
+    public int getDorisFeHttpPort() {
+        return dorisFeHttpPort;
+    }
+
+    public void setDorisFeHttpPort(int dorisFeHttpPort) {
+        this.dorisFeHttpPort = dorisFeHttpPort;
+    }
+
+    public String getDorisBeAllowlist() {
+        return dorisBeAllowlist;
+    }
+
+    public void setDorisBeAllowlist(String dorisBeAllowlist) {
+        this.dorisBeAllowlist = dorisBeAllowlist;
+    }
+
+    public String getDorisDatabase() {
+        return dorisDatabase;
+    }
+
+    public void setDorisDatabase(String dorisDatabase) {
+        this.dorisDatabase = dorisDatabase;
+    }
+
+    public String getDorisUsername() {
+        return dorisUsername;
+    }
+
+    public void setDorisUsername(String dorisUsername) {
+        this.dorisUsername = dorisUsername;
+    }
+
+    public String getDorisPassword() {
+        return dorisPassword;
+    }
+
+    public void setDorisPassword(String dorisPassword) {
+        this.dorisPassword = dorisPassword;
+    }
+
+    public Duration getDorisRequestTimeout() {
+        return dorisRequestTimeout;
+    }
+
+    public void setDorisRequestTimeout(Duration dorisRequestTimeout) {
+        this.dorisRequestTimeout = dorisRequestTimeout;
+    }
+
+    public int getDorisMaxBatchRows() {
+        return dorisMaxBatchRows;
+    }
+
+    public void setDorisMaxBatchRows(int dorisMaxBatchRows) {
+        this.dorisMaxBatchRows = dorisMaxBatchRows;
     }
 
     public String getBootstrapServers() {
