@@ -11,7 +11,10 @@ import com.mtx.rdp.worker.payload.RawPayloadRoundTripResult;
 import com.mtx.rdp.writer.exec.DevOnlyExecRead;
 import com.mtx.rdp.writer.exec.DevOnlyExecSnapshot;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrity;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader;
 import java.time.Clock;
+import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -20,7 +23,8 @@ import java.util.Optional;
  * 1. 未显式启用、环境不对或执行连接不是本机 mtx_rdp_dev_only 时，不保存原文，也不创建任务。
  * 2. 请求键已存在时停止。不覆盖，也不把已有行当成这次任务。
  * 3. 原文保存和读回走现有 RawPayloadRoundTrip。提交结果未知时不再写入。
- * 4. 预期 SHA-256 只来自这次读回一致的原文字节，不从任务表读取。
+ * 4. 往返一致后，用同一次完整性读取核对调用方原始字节、读回正文、长度和 SHA-256。
+ *    四者不一致则停止，不创建任务。这次核对不依赖 Worker 再查摘要。
  * 5. 相同参数必须得到已有任务，不同参数必须得到冲突。任一不符合就停止，不领取。
  * 6. 只通过带请求键的 DevOnlyExecEntry.runOnce 执行。领取或完成提交结果未知时不再次执行。
  * </pre>
@@ -53,7 +57,7 @@ public final class DevOnlyExecAcceptance {
         if (created.isPresent()) {
             return created.get();
         }
-        return execute(command, saved.reference(), saved.expectation());
+        return execute(command);
     }
 
     private DevOnlyExecAcceptanceReport guard(Command command) {
@@ -102,9 +106,11 @@ public final class DevOnlyExecAcceptance {
     private Saved save(Command command) {
         RawPayloadRoundTripResult checked = new RawPayloadRoundTrip().check(command.payload(), command.payloads());
         if (checked instanceof RawPayloadRoundTripResult.Matched matched) {
-            return new Saved(matched.reference(),
-                    new PayloadDigestExpectation(command.payload().length, PayloadSha256.digest(command.payload())),
-                    null);
+            String integrity = integrityMatches(command, matched.reference());
+            if (integrity != null) {
+                return Saved.stopped(stop(integrity, true, command.requestKey(), false, null, null));
+            }
+            return new Saved(matched.reference(), null);
         }
         if (checked instanceof RawPayloadRoundTripResult.CommitUnknown unknown) {
             return Saved.stopped(stop(unknown.detail(), false, command.requestKey(), false, null, null));
@@ -136,13 +142,37 @@ public final class DevOnlyExecAcceptance {
         return Optional.empty();
     }
 
-    private DevOnlyExecAcceptanceReport execute(
-            Command command, RawPayloadRef reference, PayloadDigestExpectation expectation) {
+    private String integrityMatches(Command command, RawPayloadRef reference) {
+        DevOnlyRawPayloadIntegrity read;
+        try {
+            read = command.integrity().readIntegrity(reference);
+        } catch (RuntimeException ignored) {
+            return "原文完整性读取失败";
+        }
+        if (!(read instanceof DevOnlyRawPayloadIntegrity.Present present)) {
+            return "原文完整性读取没有同时得到正文、长度和摘要";
+        }
+        byte[] sample = command.payload();
+        if (!Arrays.equals(sample, present.payload())) {
+            return "读回正文与调用方原文不一致";
+        }
+        if (present.payloadLength() == null || present.payloadLength() != sample.length) {
+            return "读回长度与调用方原文不一致";
+        }
+        byte[] sampleSha256 = PayloadSha256.digest(sample);
+        if (present.payloadSha256() == null || !Arrays.equals(sampleSha256, present.payloadSha256())) {
+            return "读回摘要与调用方原文不一致";
+        }
+        return null;
+    }
+
+    private DevOnlyExecAcceptanceReport execute(Command command) {
+        PayloadDigestExpectation expectation = new PayloadDigestExpectation(
+                command.payload().length, PayloadSha256.digest(command.payload()));
         DevOnlyExecWorker worker = new DevOnlyExecWorker(
                 command.tasks(),
-                command.payloads(),
+                command.integrity(),
                 command.pipeline(),
-                candidate -> reference.equals(candidate) ? expectation : null,
                 SOURCE_NAME,
                 command.clock());
         DevOnlyExecRunResult run = DevOnlyExecEntry.runOnce(
@@ -312,11 +342,12 @@ public final class DevOnlyExecAcceptance {
             byte[] payload,
             DevOnlyExecTaskStore tasks,
             RawPayloadStore payloads,
+            DevOnlyRawPayloadIntegrityReader integrity,
             SinglePassPipeline pipeline,
             Clock clock) {
 
         public Command {
-            if (tasks == null || payloads == null || pipeline == null || clock == null) {
+            if (tasks == null || payloads == null || integrity == null || pipeline == null || clock == null) {
                 throw new IllegalArgumentException("验收依赖不能为空");
             }
             payload = payload == null ? null : payload.clone();
@@ -328,11 +359,10 @@ public final class DevOnlyExecAcceptance {
         }
     }
 
-    private record Saved(RawPayloadRef reference, PayloadDigestExpectation expectation,
-            DevOnlyExecAcceptanceReport report) {
+    private record Saved(RawPayloadRef reference, DevOnlyExecAcceptanceReport report) {
 
         private static Saved stopped(DevOnlyExecAcceptanceReport report) {
-            return new Saved(null, null, report);
+            return new Saved(null, report);
         }
     }
 }

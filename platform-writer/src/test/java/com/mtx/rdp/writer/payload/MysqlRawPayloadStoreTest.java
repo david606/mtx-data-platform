@@ -2,8 +2,10 @@ package com.mtx.rdp.writer.payload;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +15,7 @@ import com.mtx.rdp.core.payload.RawPayloadSaveResult;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -39,7 +42,16 @@ class MysqlRawPayloadStoreTest {
         assertEquals(16, script.boundReference.length);
         assertArrayEquals(accepted.reference().toBytes(), script.boundReference);
         assertArrayEquals(original, script.boundPayload);
+        assertEquals(original.length, script.boundLength);
+        assertArrayEquals(sha256(original), script.boundSha256);
+        assertEquals(32, script.boundSha256.length);
         assertEquals(1, script.inserts);
+        assertEquals(0, script.updates);
+        assertTrue(script.sql.get(0).contains("payload_bytes"));
+        assertTrue(script.sql.get(0).contains("payload_length"));
+        assertTrue(script.sql.get(0).contains("payload_sha256"));
+        assertFalse(script.sql.get(0).contains("UPDATE"));
+        assertFalse(script.sql.get(0).contains("ON DUPLICATE"));
         assertEquals(1, script.commits);
         assertEquals(0, script.rollbacks);
         assertTrue(script.sql.get(0).startsWith("INSERT INTO caller_table "));
@@ -269,6 +281,120 @@ class MysqlRawPayloadStoreTest {
     }
 
     @Test
+    void emptyPayloadInsertsZeroLengthAndStandardDigest() {
+        Script script = new Script();
+        MysqlRawPayloadStore store = store(script);
+
+        assertInstanceOf(RawPayloadSaveResult.Accepted.class, store.save(new byte[0]));
+
+        assertEquals(0L, script.boundLength);
+        assertArrayEquals(sha256(new byte[0]), script.boundSha256);
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hex(script.boundSha256));
+        assertEquals(1, script.inserts);
+        assertEquals(0, script.updates);
+    }
+
+    @Test
+    void digestFailureDoesNotTouchTheDatabase() {
+        Script script = new Script();
+        MysqlRawPayloadStore store = new MysqlRawPayloadStore(connection(script), "caller_table", body -> {
+            throw new IllegalStateException("SHA-256 不可用");
+        });
+
+        RawPayloadSaveResult failed = store.save(new byte[] {1, 2});
+        RawPayloadSaveResult shortDigest = new MysqlRawPayloadStore(
+                connection(script), "caller_table", body -> new byte[31]).save(new byte[] {1});
+
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, failed);
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, shortDigest);
+        assertEquals(0, script.inserts);
+        assertEquals(0, script.sql.size());
+        assertEquals(List.of(), script.calls);
+    }
+
+    @Test
+    void duplicateKeyDoesNotOverwriteStoredPayload() {
+        Script script = new Script();
+        script.stored = new byte[] {7};
+        script.storedLength = 1L;
+        script.storedSha256 = sha256(script.stored);
+        script.insertFailure = new SQLException("duplicate", "23000", 1062);
+
+        RawPayloadSaveResult result = store(script).save(new byte[] {1, 2, 3});
+
+        assertInstanceOf(RawPayloadSaveResult.DefiniteFailure.class, result);
+        assertArrayEquals(new byte[] {7}, script.stored);
+        assertEquals(1L, script.storedLength);
+        assertEquals(0, script.updates);
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.startsWith("UPDATE")));
+    }
+
+    @Test
+    void integrityReadUsesOneSelectForBodyLengthAndDigest() {
+        Script script = new Script();
+        byte[] payload = new byte[] {4, 5, 6};
+        MysqlRawPayloadStore store = store(script);
+        RawPayloadRef reference = assertInstanceOf(RawPayloadSaveResult.Accepted.class, store.save(payload)).reference();
+        script.sql.clear();
+
+        DevOnlyRawPayloadIntegrity.Present present = assertInstanceOf(
+                DevOnlyRawPayloadIntegrity.Present.class, store.readIntegrity(reference));
+        present.payload()[0] = 0;
+
+        DevOnlyRawPayloadIntegrity.Present reread = assertInstanceOf(
+                DevOnlyRawPayloadIntegrity.Present.class, store.readIntegrity(reference));
+        assertArrayEquals(payload, reread.payload());
+        assertEquals(payload.length, reread.payloadLength());
+        assertArrayEquals(sha256(payload), reread.payloadSha256());
+        assertEquals(List.of(
+                "SELECT payload_bytes, payload_length, payload_sha256 FROM caller_table WHERE raw_payload_ref = ?",
+                "SELECT payload_bytes, payload_length, payload_sha256 FROM caller_table WHERE raw_payload_ref = ?"),
+                script.sql);
+        assertEquals(0, script.updates);
+    }
+
+    @Test
+    void integrityReadDistinguishesMissingNullAndOutOfRangeLength() {
+        Script missing = new Script();
+        assertInstanceOf(DevOnlyRawPayloadIntegrity.Absent.class,
+                store(missing).readIntegrity(RawPayloadRef.generate()));
+
+        Script nullLength = storedRow(new byte[] {1}, null, sha256(new byte[] {1}));
+        DevOnlyRawPayloadIntegrity.Present noLength = assertInstanceOf(
+                DevOnlyRawPayloadIntegrity.Present.class, store(nullLength).readIntegrity(nullLength.reference));
+        assertNull(noLength.payloadLength());
+        assertArrayEquals(sha256(new byte[] {1}), noLength.payloadSha256());
+
+        Script nullSha = storedRow(new byte[] {1}, 1L, null);
+        DevOnlyRawPayloadIntegrity.Present noSha = assertInstanceOf(
+                DevOnlyRawPayloadIntegrity.Present.class, store(nullSha).readIntegrity(nullSha.reference));
+        assertEquals(1L, noSha.payloadLength());
+        assertNull(noSha.payloadSha256());
+
+        Script huge = storedRow(new byte[] {1}, 4294967295L, sha256(new byte[] {1}));
+        DevOnlyRawPayloadIntegrity.Present outOfRange = assertInstanceOf(
+                DevOnlyRawPayloadIntegrity.Present.class, store(huge).readIntegrity(huge.reference));
+        assertEquals(4294967295L, outOfRange.payloadLength());
+
+        Script empty = storedRow(new byte[0], 0L, sha256(new byte[0]));
+        DevOnlyRawPayloadIntegrity.Present emptyRow = assertInstanceOf(
+                DevOnlyRawPayloadIntegrity.Present.class, store(empty).readIntegrity(empty.reference));
+        assertEquals(0, emptyRow.payload().length);
+        assertEquals(0L, emptyRow.payloadLength());
+        assertArrayEquals(sha256(new byte[0]), emptyRow.payloadSha256());
+    }
+
+    @Test
+    void unreadableBodyIsNotAnAbsentRow() {
+        Script script = storedRow(new byte[] {1}, 1L, sha256(new byte[] {1}));
+        script.payloadNull = true;
+
+        assertInstanceOf(DevOnlyRawPayloadIntegrity.Unreadable.class,
+                store(script).readIntegrity(script.reference));
+        assertEquals(1, script.sql.size());
+    }
+
+    @Test
     void rejectsUnqualifiedTableName() {
         assertThrows(IllegalArgumentException.class, () -> new MysqlRawPayloadStore(connection(new Script()), "a.b"));
         assertThrows(IllegalArgumentException.class, () -> new MysqlRawPayloadStore(connection(new Script()), ""));
@@ -276,6 +402,33 @@ class MysqlRawPayloadStoreTest {
 
     private static MysqlRawPayloadStore store(Script script) {
         return new MysqlRawPayloadStore(connection(script), "caller_table");
+    }
+
+    private static Script storedRow(byte[] payload, Long length, byte[] sha256) {
+        Script script = new Script();
+        script.reference = RawPayloadRef.generate();
+        script.stored = payload.clone();
+        script.storedReference = script.reference.toBytes();
+        script.storedLength = length;
+        script.storedSha256 = sha256 == null ? null : sha256.clone();
+        return script;
+    }
+
+    private static byte[] sha256(byte[] payload) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(payload);
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private static String hex(byte[] value) {
+        StringBuilder text = new StringBuilder(value.length * 2);
+        for (byte item : value) {
+            text.append(Character.forDigit((item >> 4) & 0xf, 16));
+            text.append(Character.forDigit(item & 0xf, 16));
+        }
+        return text.toString();
     }
 
     private static void assertNoSchemaChange(Script script) {
@@ -350,19 +503,35 @@ class MysqlRawPayloadStoreTest {
         if (insert) {
             script.inserts++;
         }
-        byte[][] bound = new byte[2][];
+        if (sql.startsWith("UPDATE")) {
+            script.updates++;
+        }
+        byte[][] requested = new byte[1][];
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getDeclaringClass() == Object.class) {
                 return objectCall(proxy, method.getName(), args);
             }
             return switch (method.getName()) {
                 case "setBytes" -> {
-                    bound[(int) args[0] - 1] = Arrays.copyOf((byte[]) args[1], ((byte[]) args[1]).length);
-                    if (insert && (int) args[0] == 1) {
-                        script.boundReference = bound[0];
+                    byte[] value = Arrays.copyOf((byte[]) args[1], ((byte[]) args[1]).length);
+                    int index = (int) args[0];
+                    if (insert && index == 1) {
+                        script.boundReference = value;
                     }
-                    if (insert && (int) args[0] == 2) {
-                        script.boundPayload = bound[1];
+                    if (insert && index == 2) {
+                        script.boundPayload = value;
+                    }
+                    if (insert && index == 4) {
+                        script.boundSha256 = value;
+                    }
+                    if (!insert && index == 1) {
+                        requested[0] = value;
+                    }
+                    yield null;
+                }
+                case "setLong" -> {
+                    if (insert && (int) args[0] == 3) {
+                        script.boundLength = (Long) args[1];
                     }
                     yield null;
                 }
@@ -372,9 +541,11 @@ class MysqlRawPayloadStoreTest {
                     }
                     script.stored = script.boundPayload == null ? null : script.boundPayload.clone();
                     script.storedReference = script.boundReference == null ? null : script.boundReference.clone();
+                    script.storedLength = script.boundLength;
+                    script.storedSha256 = script.boundSha256 == null ? null : script.boundSha256.clone();
                     yield 1;
                 }
-                case "executeQuery" -> resultSet(script, bound[0]);
+                case "executeQuery" -> resultSet(script, requested[0], sql);
                 case "close" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
@@ -383,9 +554,10 @@ class MysqlRawPayloadStoreTest {
                 PreparedStatement.class.getClassLoader(), new Class<?>[] {PreparedStatement.class}, handler);
     }
 
-    private static ResultSet resultSet(Script script, byte[] requested) {
+    private static ResultSet resultSet(Script script, byte[] requested, String sql) {
         boolean hit = script.stored != null && Arrays.equals(script.storedReference, requested);
         boolean[] consumed = new boolean[1];
+        int[] lastColumn = new int[1];
         InvocationHandler handler = (proxy, method, args) -> {
             if (method.getDeclaringClass() == Object.class) {
                 return objectCall(proxy, method.getName(), args);
@@ -398,9 +570,31 @@ class MysqlRawPayloadStoreTest {
                     consumed[0] = true;
                     yield true;
                 }
-                case "getBytes" -> script.stored.clone();
+                case "getBytes" -> {
+                    lastColumn[0] = (int) args[0];
+                    if (lastColumn[0] == 1) {
+                        if (script.payloadNull) {
+                            yield null;
+                        }
+                        yield script.stored.clone();
+                    }
+                    if (script.storedSha256 == null) {
+                        yield null;
+                    }
+                    yield script.storedSha256.clone();
+                }
+                case "getLong" -> {
+                    lastColumn[0] = (int) args[0];
+                    yield script.storedLength == null ? 0L : script.storedLength;
+                }
+                case "wasNull" -> switch (lastColumn[0]) {
+                    case 1 -> script.payloadNull;
+                    case 2 -> script.storedLength == null;
+                    case 3 -> script.storedSha256 == null;
+                    default -> false;
+                };
                 case "close" -> null;
-                default -> throw new UnsupportedOperationException(method.getName());
+                default -> throw new UnsupportedOperationException(method.getName() + " " + sql);
             };
         };
         return (ResultSet) Proxy.newProxyInstance(
@@ -423,15 +617,22 @@ class MysqlRawPayloadStoreTest {
         private boolean autoCommit = true;
         private int getAutoCommitCalls;
         private int inserts;
+        private int updates;
         private int commits;
         private int rollbacks;
         private SQLException getAutoCommitFailure;
         private SQLException disableAutoCommitFailure;
         private SQLException restoreFailure;
+        private RawPayloadRef reference;
         private byte[] boundReference;
         private byte[] boundPayload;
+        private Long boundLength;
+        private byte[] boundSha256;
         private byte[] stored;
         private byte[] storedReference;
+        private Long storedLength;
+        private byte[] storedSha256;
+        private boolean payloadNull;
         private SQLException insertFailure;
         private SQLException commitFailure;
         private SQLException rollbackFailure;

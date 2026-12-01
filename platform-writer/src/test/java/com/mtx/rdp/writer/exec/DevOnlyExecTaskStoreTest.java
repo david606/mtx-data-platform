@@ -74,6 +74,24 @@ class DevOnlyExecTaskStoreTest {
     }
 
     @Test
+    void twoTasksShareOnePayloadReferenceWithoutCopyingDigest() {
+        Script script = new Script();
+        RawPayloadRef reference = RawPayloadRef.generate();
+        DevOnlyExecTaskStore store = new DevOnlyExecTaskStore(connection(script));
+
+        assertInstanceOf(ExecCreateResult.Created.class,
+                store.create(new ExecTaskDraft("Key-A", "sync", reference), MOMENT));
+        assertInstanceOf(ExecCreateResult.Created.class,
+                store.create(new ExecTaskDraft("Key-B", "sync", reference), MOMENT));
+
+        assertEquals(2, script.inserts);
+        assertEquals(2, script.sql.stream().filter(sql -> sql.equals(DevOnlyExecSql.INSERT_TASK)).count());
+        assertTrue(script.sql.stream().noneMatch(sql -> sql.contains("payload_length") || sql.contains("payload_sha256")));
+        assertFalse(script.boundByteLengths.isEmpty());
+        assertTrue(script.boundByteLengths.stream().allMatch(length -> length == 16));
+    }
+
+    @Test
     void createReturnsExistingWhenParametersMatch() {
         Script script = new Script();
         RawPayloadRef reference = RawPayloadRef.generate();
@@ -382,6 +400,9 @@ class DevOnlyExecTaskStoreTest {
                 case "setString", "setBytes", "setTimestamp", "setInt", "setNull" -> {
                     bound.add(args[1]);
                     script.boundStrings.add(String.valueOf(args[1]));
+                    if (args[1] instanceof byte[] bytes) {
+                        script.boundByteLengths.add(bytes.length);
+                    }
                     if (args[1] instanceof String text && sql.equals(DevOnlyExecSql.SELECT_BY_REQUEST_KEY)) {
                         script.requestKey = text;
                     }
@@ -518,6 +539,7 @@ class DevOnlyExecTaskStoreTest {
         private final List<String> sql = new ArrayList<>();
         private final List<String> calls = new ArrayList<>();
         private final List<String> boundStrings = new ArrayList<>();
+        private final List<Integer> boundByteLengths = new ArrayList<>();
         private int requestReads;
         private boolean autoCommit = true;
         private int inserts;

@@ -103,7 +103,7 @@ class DevOnlyJdbcAdmissionTest {
         when(tasks.claim(anyString(), any())).thenReturn(new com.mtx.rdp.core.exec.ExecClaimResult.None(true));
         DevOnlyExecWorker worker = new DevOnlyExecWorker(
                 tasks,
-                org.mockito.Mockito.mock(com.mtx.rdp.core.payload.RawPayloadStore.class),
+                org.mockito.Mockito.mock(com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader.class),
                 new com.mtx.rdp.pipeline.SinglePassPipeline(
                         (context, input) -> {
                             throw new IllegalStateException("不应进入 Pipeline");
@@ -117,7 +117,6 @@ class DevOnlyJdbcAdmissionTest {
                         (context, accepted) -> {
                             throw new IllegalStateException("不应进入 Pipeline");
                         }),
-                reference -> null,
                 "dev-only-exec",
                 java.time.Clock.systemUTC());
         return new HarnessFixture(tasks, worker);

@@ -4,17 +4,18 @@ import com.mtx.rdp.core.exec.ExecClaimResult;
 import com.mtx.rdp.core.exec.ExecCompleteResult;
 import com.mtx.rdp.core.exec.ExecCompletion;
 import com.mtx.rdp.core.exec.ExecTaskStatus;
-import com.mtx.rdp.core.payload.RawPayloadReadResult;
 import com.mtx.rdp.core.payload.RawPayloadRef;
-import com.mtx.rdp.core.payload.RawPayloadStore;
 import com.mtx.rdp.core.pipeline.PipelineExecutionResult;
 import com.mtx.rdp.core.pipeline.PipelineInput;
 import com.mtx.rdp.core.pipeline.PipelineOutcome;
 import com.mtx.rdp.pipeline.SinglePassPipeline;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrity;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader;
 import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Arrays;
 
 /**
  * 一次 DEV_ONLY 领取和执行。
@@ -22,7 +23,9 @@ import java.time.Instant;
  * 1. runOnce 只接受 DevOnlyExecEntry 发出、并绑定本执行连接的许可。没有许可或连接不一致不能领取。
  *    带请求键的 runAccepted 只锁定该键，不扫描其他 PENDING 任务。
  * 2. 领取提交结果未知时不读原文，不调用 Pipeline，也不写成失败。
- * 3. 读取失败、摘要缺失、摘要异常和摘要不一致都不调用 Pipeline。Pipeline 结果只记录实际返回值。
+ * 3. 原文完整性只使用一次读取结果。行不存在或正文无法读取记 PAYLOAD_READ。
+ *    预期缺失、长度超范围、长度或摘要不一致都不调用 Pipeline，并记 PAYLOAD_DIGEST。
+ *    预期摘要来自这一行的 payload_sha256，不用本次算出的摘要代替，也不读 Attempt 观察列。
  * 4. 完成提交结果未知时不再次完成，也不重放 Pipeline。
  * 5. 停机后不再领取。已经进入本次执行的任务仍按本次结果完成。
  * </pre>
@@ -33,13 +36,31 @@ public final class DevOnlyExecWorker {
 
     static final String PAYLOAD_DIGEST = "PAYLOAD_DIGEST";
 
+    private static final String DETAIL_READ_FAILED = "按引用读取失败";
+
+    private static final String DETAIL_ABSENT = "原文不存在";
+
+    private static final String DETAIL_UNREADABLE = "正文无法读取";
+
+    private static final String DETAIL_LENGTH_MISSING = "预期长度缺失";
+
+    private static final String DETAIL_SHA_MISSING = "预期摘要缺失";
+
+    private static final String DETAIL_LENGTH_RANGE = "预期长度超出可读取范围";
+
+    private static final String DETAIL_LENGTH_MISMATCH = "读回长度不一致";
+
+    private static final String DETAIL_SHA_MISMATCH = "读回摘要不一致";
+
+    private static final String DETAIL_SHA_COMPUTE = "摘要校验失败";
+
+    private static final long MAX_PAYLOAD_LENGTH = Integer.MAX_VALUE;
+
     private final DevOnlyExecTaskStore tasks;
 
-    private final RawPayloadStore payloads;
+    private final DevOnlyRawPayloadIntegrityReader payloads;
 
     private final SinglePassPipeline pipeline;
-
-    private final PayloadDigestCheck digests;
 
     private final DevOnlyExecWorkerId workerId;
 
@@ -51,12 +72,11 @@ public final class DevOnlyExecWorker {
 
     public DevOnlyExecWorker(
             DevOnlyExecTaskStore tasks,
-            RawPayloadStore payloads,
+            DevOnlyRawPayloadIntegrityReader payloads,
             SinglePassPipeline pipeline,
-            PayloadDigestCheck digests,
             String sourceName,
             Clock clock) {
-        if (tasks == null || payloads == null || pipeline == null || digests == null || clock == null) {
+        if (tasks == null || payloads == null || pipeline == null || clock == null) {
             throw new IllegalArgumentException("执行依赖不能为空");
         }
         if (sourceName == null || sourceName.isBlank()) {
@@ -65,7 +85,6 @@ public final class DevOnlyExecWorker {
         this.tasks = tasks;
         this.payloads = payloads;
         this.pipeline = pipeline;
-        this.digests = digests;
         this.workerId = DevOnlyExecWorkerId.generate();
         this.sourceName = sourceName;
         this.clock = clock;
@@ -128,33 +147,61 @@ public final class DevOnlyExecWorker {
     }
 
     private DevOnlyExecRunResult execute(ExecClaimResult.Claimed claimed) {
-        RawPayloadReadResult read;
+        IntegrityDecision decision = inspect(claimed.rawPayloadRef());
+        if (decision instanceof IntegrityDecision.Failed failed) {
+            return finishWithoutPipeline(
+                    claimed, failed.category(), failed.detail(), failed.length(), failed.sha256());
+        }
+        IntegrityDecision.Ready ready = (IntegrityDecision.Ready) decision;
+        PipelineExecutionResult pipelineResult = pipeline.execute(new PipelineInput(ready.payload(), sourceName));
+        return finishPipeline(claimed, pipelineResult, ready.length(), ready.sha256());
+    }
+
+    private IntegrityDecision inspect(RawPayloadRef reference) {
+        DevOnlyRawPayloadIntegrity read;
         try {
-            read = payloads.read(claimed.rawPayloadRef());
+            read = payloads.readIntegrity(reference);
         } catch (RuntimeException ignored) {
-            return finishWithoutPipeline(claimed, PAYLOAD_READ, "按引用读取失败", null, null);
+            return IntegrityDecision.failed(PAYLOAD_READ, DETAIL_READ_FAILED, null, null);
         }
-        if (!(read instanceof RawPayloadReadResult.Found found)) {
-            return finishWithoutPipeline(claimed, PAYLOAD_READ, "按引用读取失败", null, null);
+        if (read instanceof DevOnlyRawPayloadIntegrity.Unreadable unreadable) {
+            String detail = DETAIL_UNREADABLE.equals(unreadable.detail()) ? DETAIL_UNREADABLE : DETAIL_READ_FAILED;
+            return IntegrityDecision.failed(PAYLOAD_READ, detail, null, null);
         }
-        byte[] payload = found.payload();
-        byte[] sha256;
+        if (read == null) {
+            return IntegrityDecision.failed(PAYLOAD_READ, DETAIL_READ_FAILED, null, null);
+        }
+        if (read instanceof DevOnlyRawPayloadIntegrity.Absent) {
+            return IntegrityDecision.failed(PAYLOAD_READ, DETAIL_ABSENT, null, null);
+        }
+        if (!(read instanceof DevOnlyRawPayloadIntegrity.Present present)) {
+            return IntegrityDecision.failed(PAYLOAD_READ, DETAIL_READ_FAILED, null, null);
+        }
+        byte[] payload = present.payload();
+        int actualLength = payload.length;
+        if (present.payloadLength() == null) {
+            return IntegrityDecision.failed(PAYLOAD_DIGEST, DETAIL_LENGTH_MISSING, actualLength, null);
+        }
+        if (present.payloadSha256() == null) {
+            return IntegrityDecision.failed(PAYLOAD_DIGEST, DETAIL_SHA_MISSING, actualLength, null);
+        }
+        long expectedLength = present.payloadLength();
+        if (expectedLength < 0 || expectedLength > MAX_PAYLOAD_LENGTH) {
+            return IntegrityDecision.failed(PAYLOAD_DIGEST, DETAIL_LENGTH_RANGE, actualLength, null);
+        }
+        byte[] actualSha256;
         try {
-            sha256 = PayloadSha256.digest(payload);
+            actualSha256 = PayloadSha256.digest(payload);
         } catch (RuntimeException ignored) {
-            return finishWithoutPipeline(claimed, PAYLOAD_DIGEST, "摘要校验失败", payload.length, null);
+            return IntegrityDecision.failed(PAYLOAD_DIGEST, DETAIL_SHA_COMPUTE, actualLength, null);
         }
-        PayloadDigestExpectation expected;
-        try {
-            expected = digests.expectedFor(claimed.rawPayloadRef());
-        } catch (RuntimeException ignored) {
-            return finishWithoutPipeline(claimed, PAYLOAD_DIGEST, "摘要校验失败", payload.length, sha256);
+        if (expectedLength != actualLength) {
+            return IntegrityDecision.failed(PAYLOAD_DIGEST, DETAIL_LENGTH_MISMATCH, actualLength, actualSha256);
         }
-        if (expected == null || !expected.matches(payload.length, sha256)) {
-            return finishWithoutPipeline(claimed, PAYLOAD_DIGEST, "读回长度或摘要不一致", payload.length, sha256);
+        if (!Arrays.equals(present.payloadSha256(), actualSha256)) {
+            return IntegrityDecision.failed(PAYLOAD_DIGEST, DETAIL_SHA_MISMATCH, actualLength, actualSha256);
         }
-        PipelineExecutionResult pipelineResult = pipeline.execute(new PipelineInput(payload, sourceName));
-        return finishPipeline(claimed, pipelineResult, payload.length, sha256);
+        return new IntegrityDecision.Ready(payload, actualLength, actualSha256);
     }
 
     private DevOnlyExecRunResult finishWithoutPipeline(
@@ -237,5 +284,18 @@ public final class DevOnlyExecWorker {
             return detail;
         }
         return detail.substring(0, detail.offsetByCodePoints(0, ExecCompletion.FAILURE_DETAIL_MAX_CODE_POINTS));
+    }
+
+    private sealed interface IntegrityDecision permits IntegrityDecision.Ready, IntegrityDecision.Failed {
+
+        static IntegrityDecision failed(String category, String detail, Integer length, byte[] sha256) {
+            return new Failed(category, detail, length, sha256);
+        }
+
+        record Ready(byte[] payload, int length, byte[] sha256) implements IntegrityDecision {
+        }
+
+        record Failed(String category, String detail, Integer length, byte[] sha256) implements IntegrityDecision {
+        }
     }
 }

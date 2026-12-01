@@ -39,6 +39,8 @@ public final class DevOnlyExecAcceptanceMain {
         Connection connection = connect(settings);
         boolean close = true;
         try {
+            MysqlRawPayloadStore payloads = new MysqlRawPayloadStore(
+                    connection, DevOnlyRawPayloadProbeSettings.TABLE);
             DevOnlyExecAcceptanceReport report = new DevOnlyExecAcceptance().run(new DevOnlyExecAcceptance.Command(
                     true,
                     "LOCAL",
@@ -50,7 +52,8 @@ public final class DevOnlyExecAcceptanceMain {
                     settings.taskType(),
                     settings.payload(),
                     new DevOnlyExecTaskStore(connection),
-                    new MysqlRawPayloadStore(connection, DevOnlyRawPayloadProbeSettings.TABLE),
+                    payloads,
+                    payloads,
                     pipeline(),
                     Clock.systemUTC()));
             close = report.connectionReusable();

@@ -3,8 +3,8 @@ package com.mtx.rdp.worker.exec;
 import java.util.Arrays;
 
 /**
- * 调用方持有的预期长度和 SHA-256。
- * 任务表没有这两列，所以不从任务行读取，也不写入原文表。
+ * 调用方内存中的长度和 SHA-256 样本。
+ * Worker 不从这里读取预期，也不从任务或 Attempt 观察列读取预期。
  */
 public record PayloadDigestExpectation(int length, byte[] sha256) {
 

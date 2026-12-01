@@ -14,9 +14,9 @@ import static org.mockito.Mockito.when;
 
 import com.mtx.rdp.core.exec.ExecClaimResult;
 import com.mtx.rdp.core.exec.ExecCompleteResult;
-import com.mtx.rdp.core.payload.RawPayloadReadResult;
 import com.mtx.rdp.core.payload.RawPayloadRef;
-import com.mtx.rdp.core.payload.RawPayloadStore;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrity;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader;
 import com.mtx.rdp.core.pipeline.ConnectorResult;
 import com.mtx.rdp.core.pipeline.IngestedPayload;
 import com.mtx.rdp.core.pipeline.PipelineOutcome;
@@ -95,7 +95,6 @@ class WorkerTaskExecutionTest {
                     opens.incrementAndGet();
                     return null;
                 })
-                .withBean(PayloadDigestCheck.class, () -> reference -> null)
                 .withPropertyValues(enabledProperties("mtx.rdp.exec.host=192.168.1.50"))
                 .run(context -> assertTrue(failureText(context.getStartupFailure()).contains("主机不是本机回环地址")));
         assertEquals(0, opens.get());
@@ -103,15 +102,22 @@ class WorkerTaskExecutionTest {
     }
 
     @Test
-    void missingDigestFailsBeforeConnection() {
+    void missingExternalDigestDoesNotBlockClaim() {
         AtomicInteger opens = new AtomicInteger();
+        List<String> statements = new CopyOnWriteArrayList<>();
         runner.withBean(ConnectionOpener.class, () -> properties -> {
                     opens.incrementAndGet();
-                    return null;
+                    return idleConnection(statements);
                 })
                 .withPropertyValues(enabledProperties())
-                .run(context -> assertTrue(failureText(context.getStartupFailure()).contains("未提供预期摘要来源")));
-        assertEquals(0, opens.get());
+                .run(context -> {
+                    assertTrue(context.containsBean("workerTaskExecution"));
+                    awaitTrue(() -> statements.stream().anyMatch(sql -> sql.contains("FOR UPDATE SKIP LOCKED")));
+                });
+        assertEquals(1, opens.get());
+        assertEquals(1, statements.size());
+        assertTrue(statements.stream().noneMatch(sql -> sql.contains("dev_only_raw_payload_probe")));
+        assertTrue(statements.stream().noneMatch(sql -> sql.contains("payload_sha256")));
     }
 
     @Test
@@ -122,7 +128,6 @@ class WorkerTaskExecutionTest {
                     opens.incrementAndGet();
                     return countingConnection(closes, "other", "jdbc:mysql://127.0.0.1:3306/other");
                 })
-                .withBean(PayloadDigestCheck.class, () -> reference -> null)
                 .withPropertyValues(enabledProperties())
                 .run(context -> {
                     String failure = failureText(context.getStartupFailure());
@@ -142,7 +147,6 @@ class WorkerTaskExecutionTest {
                     opens.incrementAndGet();
                     return idleConnection(statements);
                 })
-                .withBean(PayloadDigestCheck.class, () -> reference -> null)
                 .withPropertyValues(enabledProperties())
                 .run(context -> {
                     WorkerTaskExecution execution = context.getBean(WorkerTaskExecution.class);
@@ -192,14 +196,13 @@ class WorkerTaskExecutionTest {
         Harness harness = harness(PipelineOutcome.SUCCEEDED);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(harness.payloads.read(any())).thenAnswer(invocation -> {
+        when(harness.payloads.readIntegrity(any())).thenAnswer(invocation -> {
             entered.countDown();
             if (!release.await(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("测试没有放开正在执行的任务");
             }
-            return RawPayloadReadResult.found(BODY);
+            return matching(BODY);
         });
-        harness.expectation = expectation(BODY);
         when(harness.tasks.claim(anyString(), any()))
                 .thenAnswer(invocation -> claimed(invocation.getArgument(0)));
         WorkerTaskExecution execution = execution(harness, new AtomicInteger());
@@ -234,8 +237,7 @@ class WorkerTaskExecutionTest {
         AtomicInteger claims = new AtomicInteger();
         AtomicInteger pipelineCalls = new AtomicInteger();
         Harness harness = harness(PipelineOutcome.WRITER_FAILED, pipelineCalls);
-        when(harness.payloads.read(any())).thenReturn(RawPayloadReadResult.found(BODY));
-        harness.expectation = expectation(BODY);
+        when(harness.payloads.readIntegrity(any())).thenReturn(matching(BODY));
         when(harness.tasks.claim(anyString(), any())).thenAnswer(invocation -> {
             int count = claims.incrementAndGet();
             if (count == 1) {
@@ -268,7 +270,7 @@ class WorkerTaskExecutionTest {
             execution.close();
             verify(harness.tasks, times(1)).claim(anyString(), any());
             verify(harness.tasks, never()).complete(any());
-            verify(harness.payloads, never()).read(any());
+            verify(harness.payloads, never()).readIntegrity(any());
         } finally {
             execution.close();
         }
@@ -371,8 +373,8 @@ class WorkerTaskExecutionTest {
         return false;
     }
 
-    private static PayloadDigestExpectation expectation(byte[] body) {
-        return new PayloadDigestExpectation(body.length, PayloadSha256.digest(body));
+    private static DevOnlyRawPayloadIntegrity matching(byte[] body) {
+        return DevOnlyRawPayloadIntegrity.present(body, (long) body.length, PayloadSha256.digest(body));
     }
 
     private static ExecClaimResult.Claimed claimed(String workerId) {
@@ -386,7 +388,7 @@ class WorkerTaskExecutionTest {
 
     private static Harness harness(PipelineOutcome outcome, AtomicInteger pipelineCalls) {
         DevOnlyExecTaskStore tasks = org.mockito.Mockito.mock(DevOnlyExecTaskStore.class);
-        RawPayloadStore payloads = org.mockito.Mockito.mock(RawPayloadStore.class);
+        DevOnlyRawPayloadIntegrityReader payloads = org.mockito.Mockito.mock(DevOnlyRawPayloadIntegrityReader.class);
         when(tasks.complete(any())).thenReturn(new ExecCompleteResult.Completed(true));
         when(tasks.executionConnection()).thenReturn(DevOnlyJdbcConnectionDouble.open(
                 "jdbc:mysql://127.0.0.1:3306/mtx_rdp_dev_only"));
@@ -395,7 +397,6 @@ class WorkerTaskExecutionTest {
                 tasks,
                 payloads,
                 pipeline(outcome, pipelineCalls),
-                reference -> harness.expectation,
                 WorkerTaskExecution.SOURCE_NAME,
                 Clock.fixed(NOW, ZoneOffset.UTC));
         return harness;
@@ -498,11 +499,10 @@ class WorkerTaskExecutionTest {
 
     private static final class Harness {
         private final DevOnlyExecTaskStore tasks;
-        private final RawPayloadStore payloads;
-        private PayloadDigestExpectation expectation;
+        private final DevOnlyRawPayloadIntegrityReader payloads;
         private DevOnlyExecWorker worker;
 
-        private Harness(DevOnlyExecTaskStore tasks, RawPayloadStore payloads) {
+        private Harness(DevOnlyExecTaskStore tasks, DevOnlyRawPayloadIntegrityReader payloads) {
             this.tasks = tasks;
             this.payloads = payloads;
         }

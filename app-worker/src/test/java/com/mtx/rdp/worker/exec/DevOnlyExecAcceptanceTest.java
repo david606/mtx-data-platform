@@ -35,6 +35,8 @@ import com.mtx.rdp.pipeline.SinglePassPipeline;
 import com.mtx.rdp.writer.exec.DevOnlyExecRead;
 import com.mtx.rdp.writer.exec.DevOnlyExecSnapshot;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrity;
+import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -68,6 +70,7 @@ class DevOnlyExecAcceptanceTest {
         assertFalse(report.dataDeleted());
         verifyNoInteractions(session.tasks);
         verifyNoInteractions(session.payloads);
+        verifyNoInteractions(session.integrity);
     }
 
     @Test
@@ -77,6 +80,7 @@ class DevOnlyExecAcceptanceTest {
         assertEquals(DevOnlyExecAcceptanceReport.Stage.REJECTED, placement.stage());
         verifyNoInteractions(company.tasks);
         verifyNoInteractions(company.payloads);
+        verifyNoInteractions(company.integrity);
 
         Session other = session();
         when(other.tasks.executionConnection()).thenReturn(DevOnlyJdbcConnectionDouble.open(
@@ -88,6 +92,7 @@ class DevOnlyExecAcceptanceTest {
         verify(other.tasks, never()).readSnapshot(anyString());
         verify(other.tasks, never()).create(any(), any());
         verifyNoInteractions(other.payloads);
+        verifyNoInteractions(other.integrity);
     }
 
     @Test
@@ -107,11 +112,43 @@ class DevOnlyExecAcceptanceTest {
     }
 
     @Test
+    void storedLengthMismatchStopsBeforeTaskCreate() {
+        Session session = session();
+        when(session.integrity.readIntegrity(session.reference)).thenReturn(DevOnlyRawPayloadIntegrity.present(
+                BODY, 9L, PayloadSha256.digest(BODY)));
+
+        DevOnlyExecAcceptanceReport report = run(session, true, "LOCAL", "mtx_rdp_dev_only", PipelineOutcome.SUCCEEDED);
+
+        assertEquals(DevOnlyExecAcceptanceReport.Stage.STOPPED, report.stage());
+        assertEquals("读回长度与调用方原文不一致", report.detail());
+        assertFalse(report.pipelineInvoked());
+        verify(session.tasks, never()).create(any(), any());
+        verify(session.integrity, times(1)).readIntegrity(session.reference);
+        assertEquals(0, session.calls.get());
+    }
+
+    @Test
+    void storedSha256MismatchStopsBeforeTaskCreate() {
+        Session session = session();
+        byte[] wrong = new byte[PayloadDigestExpectation.SHA256_LENGTH];
+        when(session.integrity.readIntegrity(session.reference)).thenReturn(
+                DevOnlyRawPayloadIntegrity.present(BODY, (long) BODY.length, wrong));
+
+        DevOnlyExecAcceptanceReport report = run(session, true, "LOCAL", "mtx_rdp_dev_only", PipelineOutcome.SUCCEEDED);
+
+        assertEquals(DevOnlyExecAcceptanceReport.Stage.STOPPED, report.stage());
+        assertEquals("读回摘要与调用方原文不一致", report.detail());
+        verify(session.tasks, never()).create(any(), any());
+        verify(session.integrity, times(1)).readIntegrity(session.reference);
+    }
+
+    @Test
     void digestMismatchDoesNotCallPipeline() {
         Session session = session();
         byte[] wrong = new byte[] {9};
-        when(session.payloads.read(session.reference))
-                .thenReturn(RawPayloadReadResult.found(BODY), RawPayloadReadResult.found(wrong));
+        when(session.integrity.readIntegrity(session.reference)).thenReturn(
+                matching(BODY),
+                DevOnlyRawPayloadIntegrity.present(wrong, (long) BODY.length, PayloadSha256.digest(BODY)));
         observe(session, current -> failed(current, DevOnlyExecWorker.PAYLOAD_DIGEST, null, wrong));
 
         DevOnlyExecAcceptanceReport report = run(session, true, "LOCAL", "mtx_rdp_dev_only", PipelineOutcome.SUCCEEDED);
@@ -175,6 +212,7 @@ class DevOnlyExecAcceptanceTest {
         assertArrayEquals(PayloadSha256.digest(BODY), report.observedSha256());
         assertFalse(report.dataDeleted());
         assertEquals(1, session.calls.get());
+        verify(session.integrity, times(2)).readIntegrity(session.reference);
         ArgumentCaptor<ExecTaskDraft> drafts = ArgumentCaptor.forClass(ExecTaskDraft.class);
         verify(session.tasks, times(3)).create(drafts.capture(), any());
         assertEquals(drafts.getAllValues().get(0).taskType(), drafts.getAllValues().get(1).taskType());
@@ -306,6 +344,7 @@ class DevOnlyExecAcceptanceTest {
                 BODY,
                 session.tasks,
                 session.payloads,
+                session.integrity,
                 pipeline(session.calls, outcome),
                 Clock.fixed(NOW, ZoneOffset.UTC)));
     }
@@ -374,7 +413,8 @@ class DevOnlyExecAcceptanceTest {
     private static Session session() {
         DevOnlyExecTaskStore tasks = org.mockito.Mockito.mock(DevOnlyExecTaskStore.class);
         RawPayloadStore payloads = org.mockito.Mockito.mock(RawPayloadStore.class);
-        Session session = new Session(tasks, payloads, RawPayloadRef.generate(), RawPayloadRef.generate());
+        DevOnlyRawPayloadIntegrityReader integrity = org.mockito.Mockito.mock(DevOnlyRawPayloadIntegrityReader.class);
+        Session session = new Session(tasks, payloads, integrity, RawPayloadRef.generate(), RawPayloadRef.generate());
         when(tasks.executionConnection()).thenReturn(DevOnlyJdbcConnectionDouble.open(
                 "jdbc:mysql://127.0.0.1:3306/mtx_rdp_dev_only"));
         when(tasks.readSnapshot(KEY)).thenReturn(new DevOnlyExecRead.Missing(true));
@@ -391,12 +431,18 @@ class DevOnlyExecAcceptanceTest {
         when(tasks.complete(any())).thenReturn(new ExecCompleteResult.Completed(true));
         when(payloads.save(any())).thenReturn(RawPayloadSaveResult.accepted(session.reference));
         when(payloads.read(session.reference)).thenReturn(RawPayloadReadResult.found(BODY));
+        when(integrity.readIntegrity(session.reference)).thenReturn(matching(BODY));
         return session;
+    }
+
+    private static DevOnlyRawPayloadIntegrity matching(byte[] body) {
+        return DevOnlyRawPayloadIntegrity.present(body, (long) body.length, PayloadSha256.digest(body));
     }
 
     private static final class Session {
         private final DevOnlyExecTaskStore tasks;
         private final RawPayloadStore payloads;
+        private final DevOnlyRawPayloadIntegrityReader integrity;
         private final AtomicInteger calls = new AtomicInteger();
         private final AtomicReference<String> workerId = new AtomicReference<>();
         private final RawPayloadRef reference;
@@ -406,10 +452,12 @@ class DevOnlyExecAcceptanceTest {
         private Session(
                 DevOnlyExecTaskStore tasks,
                 RawPayloadStore payloads,
+                DevOnlyRawPayloadIntegrityReader integrity,
                 RawPayloadRef reference,
                 RawPayloadRef taskId) {
             this.tasks = tasks;
             this.payloads = payloads;
+            this.integrity = integrity;
             this.reference = reference;
             this.taskId = taskId;
         }

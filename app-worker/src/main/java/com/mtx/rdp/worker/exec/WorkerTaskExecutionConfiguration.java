@@ -1,7 +1,6 @@
 package com.mtx.rdp.worker.exec;
 
 import com.mtx.rdp.connector.memory.InMemoryMessageConnector;
-import com.mtx.rdp.core.payload.RawPayloadStore;
 import com.mtx.rdp.pipeline.SinglePassPipeline;
 import com.mtx.rdp.quality.structure.RequiredStructureCheck;
 import com.mtx.rdp.transform.structure.Utf8StructureTransform;
@@ -25,7 +24,7 @@ import org.springframework.context.annotation.Configuration;
  * 1. 只有 mtx.rdp.exec.enabled=true 才打开连接。手动验收开关不参与。
  * 2. 装配失败时关闭已经打开的连接，不启动执行线程。
  * 3. Pipeline 是内存四阶段，不是 Doris 写入，也不是 Kafka 消费。
- * 4. 没有调用方提供的预期摘要时不领取任务。
+ * 4. 预期长度和 SHA-256 来自探针行的同一次读取，不另要摘要 Bean。
  * </pre>
  */
 @Configuration
@@ -36,13 +35,8 @@ public class WorkerTaskExecutionConfiguration {
     @ConditionalOnProperty(prefix = "mtx.rdp.exec", name = "enabled", havingValue = "true")
     public WorkerTaskExecution workerTaskExecution(
             WorkerTaskExecutionProperties properties,
-            ObjectProvider<ConnectionOpener> openers,
-            ObjectProvider<PayloadDigestCheck> digestChecks) {
+            ObjectProvider<ConnectionOpener> openers) {
         properties.requireReady();
-        PayloadDigestCheck digests = digestChecks.getIfAvailable();
-        if (digests == null) {
-            throw new IllegalStateException("未提供预期摘要来源，不领取任务");
-        }
         ConnectionOpener opener = openers.getIfAvailable(
                 () -> WorkerTaskExecutionConfiguration::openDriverManager);
         Connection connection = opener.open(properties);
@@ -55,12 +49,11 @@ public class WorkerTaskExecutionConfiguration {
             if (!target.allowed()) {
                 throw new IllegalStateException(target.reason());
             }
-            RawPayloadStore payloads = new MysqlRawPayloadStore(connection, properties.getPayloadTable());
+            MysqlRawPayloadStore payloads = new MysqlRawPayloadStore(connection, properties.getPayloadTable());
             DevOnlyExecWorker worker = new DevOnlyExecWorker(
                     tasks,
                     payloads,
                     memoryPipeline(),
-                    digests,
                     WorkerTaskExecution.SOURCE_NAME,
                     Clock.systemUTC());
             return new WorkerTaskExecution(worker, properties, tasks::discardConnection);
