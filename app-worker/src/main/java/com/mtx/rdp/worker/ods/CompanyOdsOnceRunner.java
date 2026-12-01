@@ -66,7 +66,7 @@ public class CompanyOdsOnceRunner implements ApplicationRunner {
 
     private final Environment environment;
 
-    private final ObjectProvider<OdsKafkaIngestion> ingestions;
+    private final ObjectProvider<OdsIngestion> ingestions;
 
     private final ObjectProvider<OdsIngestionProperties> propertiesProvider;
 
@@ -74,7 +74,7 @@ public class CompanyOdsOnceRunner implements ApplicationRunner {
 
     public CompanyOdsOnceRunner(
             Environment environment,
-            ObjectProvider<OdsKafkaIngestion> ingestions,
+            ObjectProvider<OdsIngestion> ingestions,
             ObjectProvider<OdsIngestionProperties> propertiesProvider,
             ObjectProvider<OdsIngestionConfiguration.OdsMysqlSession> sessions) {
         this.environment = environment;
@@ -102,10 +102,10 @@ public class CompanyOdsOnceRunner implements ApplicationRunner {
             evidence("profile-missing expected=company");
             return 1;
         }
-        OdsKafkaIngestion configured = ingestions.getIfAvailable();
+        OdsIngestion ingestion = ingestions.getIfAvailable();
         OdsIngestionProperties properties = propertiesProvider.getIfAvailable();
         OdsIngestionConfiguration.OdsMysqlSession session = sessions.getIfAvailable();
-        if (configured == null || properties == null || session == null) {
+        if (ingestion == null || properties == null || session == null) {
             evidence("ods-disabled");
             return 1;
         }
@@ -127,22 +127,22 @@ public class CompanyOdsOnceRunner implements ApplicationRunner {
                     + " sourceMessageId=" + messageId);
             List<ResultView> initial;
             List<ResultView> conflict;
-            try (OdsKafkaIngestion ingestion = open(properties, configured.ingestion(), topic)) {
-                initial = poll(ingestion, runId, "initial");
+            try (OdsKafkaIngestion consumer = open(properties, ingestion, topic)) {
+                initial = poll(consumer, runId, "initial");
                 RecordMetadata second = send(properties.getBootstrapServers(), topic, envelope(
                         messageId, "store-ods-conflict", CompanyOdsAcceptance.marker(runId), receivedAt));
                 evidence("produced phase=conflict runId=" + runId + " topic=" + second.topic()
                         + " partition=" + second.partition() + " offset=" + second.offset()
                         + " sourceMessageId=" + messageId);
-                conflict = poll(ingestion, runId, "conflict");
+                conflict = poll(consumer, runId, "conflict");
             }
             List<ResultView> replay;
-            try (OdsKafkaIngestion again = open(properties, configured.ingestion(), topic)) {
+            try (OdsKafkaIngestion again = open(properties, ingestion, topic)) {
                 replay = pollReplay(again, runId);
             }
             long committed = committedOffsets(admin, group, topic);
             evidence("offset-committed runId=" + runId + " group=" + group + " topic=" + topic + " count=" + committed);
-            MysqlView mysql = readMysql(configured.ingestion(), session, properties, expectedId, runId);
+            MysqlView mysql = readMysql(ingestion, session, properties, expectedId, runId);
             Read dorisRead = CompanyOdsIndexProbe.query(properties, expectedId);
             IndexView dorisRow = dorisRead instanceof CompanyOdsIndexProbe.One one ? one.row() : null;
             evidence("doris phase=query runId=" + runId + " " + dorisSummary(dorisRead));

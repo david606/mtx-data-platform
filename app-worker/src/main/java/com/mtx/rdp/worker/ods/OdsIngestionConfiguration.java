@@ -67,8 +67,13 @@ public class OdsIngestionConfiguration {
         return new OdsIngestion(repository, publisher);
     }
 
+    /**
+     * 正式 Worker 在 ODS 打开时创建这个 Consumer。单次验收显式关闭 configured-consumer，只为当次 Topic 另建 Consumer。
+     */
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "mtx.rdp.ods.ingestion", name = "enabled", havingValue = "true")
+    @ConditionalOnProperty(prefix = "mtx.rdp.ods.ingestion", name = "configured-consumer", havingValue = "true",
+            matchIfMissing = true)
     public OdsKafkaIngestion odsKafkaIngestion(
             OdsIngestionProperties properties,
             OdsIngestion ingestion,

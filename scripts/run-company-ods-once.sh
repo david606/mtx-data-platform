@@ -87,4 +87,4 @@ echo "敏感变量已设置，不显示取值"
 
 ./mvnw -pl app-worker -am -DskipTests clean install
 exec ./mvnw -pl app-worker -DskipTests spring-boot:run \
-    -Dspring-boot.run.arguments="--mtx.rdp.ods.ingestion.enabled=true --mtx.rdp.ods.ingestion.poll-timeout=30s"
+    -Dspring-boot.run.arguments="--mtx.rdp.ods.ingestion.enabled=true --mtx.rdp.ods.ingestion.configured-consumer=false --mtx.rdp.ods.ingestion.poll-timeout=30s"

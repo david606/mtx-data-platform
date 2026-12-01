@@ -254,11 +254,11 @@ GRANT LOAD_PRIV ON mtx_rdp.ods_raw_message_index TO 'mtx_rdp_ods_index'@'192.168
 | Doris 专用账号 Stream Load | 已用 `mtx_rdp_ods_index` 完成一次独立冒烟：HTTP 200、`Status=Success`、加载 1 行、过滤 0 行，随后按主键删除。这不是 Worker 端到端 |
 | Worker 端到端 | 见第 9 节。Worker 已实际调用 `pollOnce`。MySQL 原文核验通过。Doris 专用账号查询被拒绝，关联核验未完成 |
 
-`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上执行，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 29，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 96，platform-pipeline 18，app-admin 29，app-worker 172 跳过 2。合计 401，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris Writer 验收。这次构建本身不连接 Company 数据库。Company 实写证据在第 9 节，不由这次构建代替。
+`./mvnw -B clean verify` 于 2026-12-01 在 Java 25.0.5.1 上再次执行，包含关闭固定 Topic Consumer 的调整，`BUILD SUCCESS`。模块计数：platform-common 31，platform-core 29，platform-messaging 6 跳过 1，platform-connector 12，platform-transform 5，platform-quality 3，platform-writer 96，platform-pipeline 18，app-admin 29，app-worker 172 跳过 2。合计 401，失败 0，跳过 3。跳过项仍是 Kafka 实连、DEV_ONLY 原文实连和未打开的 Company Doris Writer 验收。这次构建本身不连接 Company 数据库。Company 实写证据在第 9 节，不由这次构建代替。
 
 ## 8. 已知限制与后续恢复
 
-1. Doris 索引账号 `mtx_rdp_ods_index`@`192.168.1.85` 可以建表描述，不能 `SELECT` `mtx_rdp.ods_raw_message_index`。2026-12-01 的查询返回 `1105`，缺少 `Select_priv`。本次没有改授权，也没有改用 root 查询。补上该表的 `SELECT_PRIV` 后才能完成关联核验。
+1. Doris 索引账号 `mtx_rdp_ods_index`@`192.168.1.85` 可以建表描述，不能 `SELECT` `mtx_rdp.ods_raw_message_index`。2026-12-01 用该应用账号查询 `CURRENT_USER()` 后，按已有 `ingestion_id` 查询仍返回 `1105`。仓库和本机都没有可用的 Doris 管理连接配置，因此没有执行授权，也没有改用 root 查询。需要人工执行：`GRANT SELECT_PRIV ON mtx_rdp.ods_raw_message_index TO 'mtx_rdp_ods_index'@'192.168.1.85';`。授权完成后再运行 `scripts/run-company-ods-once.sh`。
 2. MySQL 服务器仍是 `8.0.4-rc-log`，不是 ADR-0005 的 8.0.46。这个偏差不是已批准的兼容性决策。Doris 实际副本数是 1，分桶数是 3。
 3. Kafka 验收不提交 Offset，也没有后台持续消费。重复验收使用带 runId 的新 Topic，避免把历史消息当成本次结果。同一个验收 Topic 上的新消费者仍会重新读到该 Topic 的消息。补查询权限的 SQL 是：`GRANT SELECT_PRIV ON mtx_rdp.ods_raw_message_index TO 'mtx_rdp_ods_index'@'192.168.1.85';`。这条授权尚未执行。
 4. 原文正文仍然不能进入 Doris。
@@ -307,3 +307,5 @@ Worker 结果：
 `mtx_rdp_ods_index` 查询同一 `ingestion_id` 返回 `1105`，状态 `PERMISSION_DENIED`。Runner 判定 `doris-permission`，进程退出码是 1。没有读到 Doris 行，关联核验没有完成。索引表结构仍是 12 列且没有 `payload_body`，但这是此前的表结构核验，不是本次查询结果。
 
 四项要分开看：MySQL 专用账号的库表操作验收已经完成；Doris 专用账号的独立 Stream Load 冒烟已经完成并已清理；这次 Worker 应用级处理已经写到 MySQL，Writer 也返回索引成功；Doris 查询和跨库关联没有通过。Company ODS 第一阶段验收因此还没有通过。验收行和新建 Topic 都保留。
+
+随后的授权检查没有找到可用管理连接，所以上面的 `GRANT` 没有执行，第二轮 `scripts/run-company-ods-once.sh` 也没有启动。单次验收脚本现在会关闭 `configured-consumer`。正式 Worker 不写这个属性时，ODS 打开后仍创建配置 Topic 上的 Consumer。验收 Runner 改为直接注入 `OdsIngestion`，只为当次动态 Topic 创建 Consumer，并在结束时关闭它。

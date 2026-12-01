@@ -22,6 +22,7 @@ import com.mtx.rdp.writer.ods.OdsIngestionResult;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -36,6 +37,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 class OdsKafkaIngestionTest {
 
@@ -111,6 +114,51 @@ class OdsKafkaIngestionTest {
                 .withUserConfiguration(OdsIngestionConfiguration.class)
                 .withPropertyValues("mtx.rdp.ods.ingestion.enabled=true")
                 .run(context -> assertTrue(context.getStartupFailure().getMessage().contains("ODS 摄取配置不完整")));
+        new ApplicationContextRunner()
+                .withUserConfiguration(OdsIngestionConfiguration.class, StubConnections.class)
+                .withPropertyValues(readyProperties())
+                .withPropertyValues("mtx.rdp.ods.ingestion.configured-consumer=false")
+                .run(context -> {
+                    assertFalse(context.containsBean("odsKafkaIngestion"));
+                    assertTrue(context.containsBean("odsIngestion"));
+                });
+    }
+
+    private static String[] readyProperties() {
+        return new String[] {
+                "mtx.rdp.ods.ingestion.enabled=true",
+                "mtx.rdp.ods.ingestion.mysql-host=127.0.0.1",
+                "mtx.rdp.ods.ingestion.mysql-port=3306",
+                "mtx.rdp.ods.ingestion.mysql-database=mtx_rdp_ods",
+                "mtx.rdp.ods.ingestion.mysql-table=ods_raw_message",
+                "mtx.rdp.ods.ingestion.mysql-user=mtx_rdp_ods",
+                "mtx.rdp.ods.ingestion.mysql-password=secret",
+                "mtx.rdp.ods.ingestion.index-table=ods_raw_message_index",
+                "mtx.rdp.ods.ingestion.doris-fe-host=127.0.0.1",
+                "mtx.rdp.ods.ingestion.doris-fe-http-port=8030",
+                "mtx.rdp.ods.ingestion.doris-be-allowlist=127.0.0.1:8040",
+                "mtx.rdp.ods.ingestion.doris-database=mtx_rdp",
+                "mtx.rdp.ods.ingestion.doris-username=mtx_rdp_ods_index",
+                "mtx.rdp.ods.ingestion.doris-password=secret",
+                "mtx.rdp.ods.ingestion.bootstrap-servers=127.0.0.1:9092",
+                "mtx.rdp.ods.ingestion.topic=mtx.rdp.ods.raw-message.company-dev",
+                "mtx.rdp.ods.ingestion.group-id=mtx-rdp-ods-company-acceptance"
+        };
+    }
+
+    @Configuration
+    static class StubConnections {
+
+        @Bean
+        OdsIngestionConfiguration.ConnectionOpener odsConnectionOpener() {
+            return properties -> (Connection) Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                        if ("close".equals(method.getName()) || method.getDeclaringClass() == Object.class) {
+                            return method.getName().equals("hashCode") ? System.identityHashCode(proxy) : null;
+                        }
+                        return null;
+                    });
+        }
     }
 
     private static DorisWriterSettings settings(int port) {
