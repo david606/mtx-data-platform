@@ -13,6 +13,7 @@ import com.mtx.rdp.writer.exec.DevOnlyExecSnapshot;
 import com.mtx.rdp.writer.exec.DevOnlyExecTaskStore;
 import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrity;
 import com.mtx.rdp.writer.payload.DevOnlyRawPayloadIntegrityReader;
+
 import java.time.Clock;
 import java.util.Arrays;
 import java.util.Optional;
@@ -63,13 +64,13 @@ public final class DevOnlyExecAcceptance {
     private DevOnlyExecAcceptanceReport guard(Command command) {
         if (!command.explicitlyEnabled()) {
             return report(DevOnlyExecAcceptanceReport.Stage.DISABLED, "未显式启用 DEV_ONLY 验收",
-                    false, null, true, command.requestKey(), null);
+                false, null, true, command.requestKey(), null);
         }
         DevOnlyExecLaunchGuard.Decision decision = DevOnlyExecLaunchGuard.decide(
-                true, command.placement(), command.scope(), command.host(), command.port(), command.database());
+            true, command.placement(), command.scope(), command.host(), command.port(), command.database());
         if (!decision.allowed()) {
             return report(DevOnlyExecAcceptanceReport.Stage.REJECTED, decision.reason(),
-                    false, null, true, command.requestKey(), null);
+                false, null, true, command.requestKey(), null);
         }
         if (command.requestKey() == null || command.requestKey().isEmpty()) {
             return stop("请求键不能为空", true, command.requestKey(), false, null, null);
@@ -83,7 +84,7 @@ public final class DevOnlyExecAcceptance {
         DevOnlyExecLaunchGuard.Decision target = DevOnlyJdbcTarget.inspect(command.tasks().executionConnection());
         if (!target.allowed()) {
             return report(DevOnlyExecAcceptanceReport.Stage.REJECTED, target.reason(),
-                    false, null, true, command.requestKey(), null);
+                false, null, true, command.requestKey(), null);
         }
         return null;
     }
@@ -92,7 +93,7 @@ public final class DevOnlyExecAcceptance {
         DevOnlyExecRead current = command.tasks().readSnapshot(command.requestKey());
         if (current instanceof DevOnlyExecRead.Ready) {
             return stop("请求键已存在，不覆盖也不复用", current.connectionReusable(), command.requestKey(),
-                    false, null, null);
+                false, null, null);
         }
         if (current instanceof DevOnlyExecRead.Unavailable unavailable) {
             return stop(unavailable.detail(), unavailable.connectionReusable(), command.requestKey(), false, null, null);
@@ -131,12 +132,11 @@ public final class DevOnlyExecAcceptance {
         if (!(again instanceof ExecCreateResult.Existing) || !again.connectionReusable()) {
             return Optional.of(stopCreate(command, again, "相同参数没有返回已有任务"));
         }
-        ExecTaskDraft other = new ExecTaskDraft(
-                command.requestKey(), otherTaskType(command.taskType()), reference);
+        ExecTaskDraft other = new ExecTaskDraft(command.requestKey(), otherTaskType(command.taskType()), reference);
         ExecCreateResult conflict = command.tasks().create(other, command.clock().instant());
         if (!(conflict instanceof ExecCreateResult.Conflict matched)
-                || !matched.requestKey().equals(command.requestKey())
-                || !conflict.connectionReusable()) {
+            || !matched.requestKey().equals(command.requestKey())
+            || !conflict.connectionReusable()) {
             return Optional.of(stopCreate(command, conflict, "不同参数没有返回冲突"));
         }
         return Optional.empty();
@@ -168,93 +168,93 @@ public final class DevOnlyExecAcceptance {
 
     private DevOnlyExecAcceptanceReport execute(Command command) {
         PayloadDigestExpectation expectation = new PayloadDigestExpectation(
-                command.payload().length, PayloadSha256.digest(command.payload()));
+            command.payload().length, PayloadSha256.digest(command.payload()));
         DevOnlyExecWorker worker = new DevOnlyExecWorker(
-                command.tasks(),
-                command.integrity(),
-                command.pipeline(),
-                SOURCE_NAME,
-                command.clock());
+            command.tasks(),
+            command.integrity(),
+            command.pipeline(),
+            SOURCE_NAME,
+            command.clock());
         DevOnlyExecRunResult run = DevOnlyExecEntry.runOnce(
-                true,
-                command.placement(),
-                command.scope(),
-                command.host(),
-                command.port(),
-                command.database(),
-                worker,
-                command.requestKey());
+            true,
+            command.placement(),
+            command.scope(),
+            command.host(),
+            command.port(),
+            command.database(),
+            worker,
+            command.requestKey());
         if (run.kind() == DevOnlyExecRunResult.Kind.CLAIM_COMMIT_UNKNOWN
-                || run.kind() == DevOnlyExecRunResult.Kind.COMPLETE_COMMIT_UNKNOWN) {
+            || run.kind() == DevOnlyExecRunResult.Kind.COMPLETE_COMMIT_UNKNOWN) {
             return stop(run.detail(), false, command.requestKey(), run.pipelineInvoked(), run.pipelineOutcome(), null);
         }
         if (run.kind() != DevOnlyExecRunResult.Kind.PIPELINE_SUCCEEDED
-                && run.kind() != DevOnlyExecRunResult.Kind.PIPELINE_FAILED
-                && run.kind() != DevOnlyExecRunResult.Kind.DIGEST_FAILED
-                && run.kind() != DevOnlyExecRunResult.Kind.READ_FAILED) {
+            && run.kind() != DevOnlyExecRunResult.Kind.PIPELINE_FAILED
+            && run.kind() != DevOnlyExecRunResult.Kind.DIGEST_FAILED
+            && run.kind() != DevOnlyExecRunResult.Kind.READ_FAILED) {
             return stop(run.detail(), true, command.requestKey(), run.pipelineInvoked(), run.pipelineOutcome(), null);
         }
         DevOnlyExecRead read = command.tasks().readSnapshot(command.requestKey());
         if (!(read instanceof DevOnlyExecRead.Ready ready) || !ready.connectionReusable()) {
             return stop("执行后的只读观察失败", read.connectionReusable(), command.requestKey(),
-                    run.pipelineInvoked(), run.pipelineOutcome(), null);
+                run.pipelineInvoked(), run.pipelineOutcome(), null);
         }
         if (!consistent(run, ready.snapshot(), expectation, worker.workerId().text())) {
             return stop("观察结果与执行结果不一致", true, command.requestKey(),
-                    run.pipelineInvoked(), run.pipelineOutcome(), ready.snapshot());
+                run.pipelineInvoked(), run.pipelineOutcome(), ready.snapshot());
         }
         DevOnlyExecAcceptanceReport.Stage stage = run.kind() == DevOnlyExecRunResult.Kind.PIPELINE_SUCCEEDED
-                ? DevOnlyExecAcceptanceReport.Stage.VERIFIED
-                : DevOnlyExecAcceptanceReport.Stage.OBSERVED;
+            ? DevOnlyExecAcceptanceReport.Stage.VERIFIED
+            : DevOnlyExecAcceptanceReport.Stage.OBSERVED;
         String detail = stage == DevOnlyExecAcceptanceReport.Stage.VERIFIED
-                ? "完成结果与只读观察一致"
-                : "失败结果与只读观察一致";
+            ? "完成结果与只读观察一致"
+            : "失败结果与只读观察一致";
         return report(stage, detail, run.pipelineInvoked(), run.pipelineOutcome(), true, command.requestKey(),
-                ready.snapshot());
+            ready.snapshot());
     }
 
     private boolean consistent(
-            DevOnlyExecRunResult run,
-            DevOnlyExecSnapshot snapshot,
-            PayloadDigestExpectation expectation,
-            String workerId) {
+        DevOnlyExecRunResult run,
+        DevOnlyExecSnapshot snapshot,
+        PayloadDigestExpectation expectation,
+        String workerId) {
         if (!workerId.equals(snapshot.workerId()) || !snapshot.attemptPresent()) {
             return false;
         }
         if (run.kind() == DevOnlyExecRunResult.Kind.PIPELINE_SUCCEEDED) {
             return "SUCCEEDED".equals(snapshot.status())
-                    && "SUCCEEDED".equals(snapshot.outcome())
-                    && PipelineOutcome.SUCCEEDED.name().equals(snapshot.pipelineOutcome())
-                    && snapshot.failureCategory() == null
-                    && expectation.matches(snapshot.payloadLength() == null ? -1 : snapshot.payloadLength(),
-                            snapshot.payloadSha256());
+                && "SUCCEEDED".equals(snapshot.outcome())
+                && PipelineOutcome.SUCCEEDED.name().equals(snapshot.pipelineOutcome())
+                && snapshot.failureCategory() == null
+                && expectation.matches(snapshot.payloadLength() == null ? -1 : snapshot.payloadLength(),
+                snapshot.payloadSha256());
         }
         if (run.kind() == DevOnlyExecRunResult.Kind.PIPELINE_FAILED) {
             String outcome = run.pipelineOutcome().name();
             return "FAILED".equals(snapshot.status())
-                    && "FAILED".equals(snapshot.outcome())
-                    && outcome.equals(snapshot.failureCategory())
-                    && outcome.equals(snapshot.pipelineOutcome())
-                    && expectation.matches(snapshot.payloadLength() == null ? -1 : snapshot.payloadLength(),
-                            snapshot.payloadSha256());
+                && "FAILED".equals(snapshot.outcome())
+                && outcome.equals(snapshot.failureCategory())
+                && outcome.equals(snapshot.pipelineOutcome())
+                && expectation.matches(snapshot.payloadLength() == null ? -1 : snapshot.payloadLength(),
+                snapshot.payloadSha256());
         }
         if (run.kind() == DevOnlyExecRunResult.Kind.DIGEST_FAILED) {
             return failed(snapshot, DevOnlyExecWorker.PAYLOAD_DIGEST)
-                    && snapshot.pipelineOutcome() == null
-                    && snapshot.payloadSha256() != null
-                    && !expectation.matches(snapshot.payloadLength() == null ? -1 : snapshot.payloadLength(),
-                            snapshot.payloadSha256());
+                && snapshot.pipelineOutcome() == null
+                && snapshot.payloadSha256() != null
+                && !expectation.matches(snapshot.payloadLength() == null ? -1 : snapshot.payloadLength(),
+                snapshot.payloadSha256());
         }
         return failed(snapshot, DevOnlyExecWorker.PAYLOAD_READ)
-                && snapshot.pipelineOutcome() == null
-                && snapshot.payloadLength() == null
-                && snapshot.payloadSha256() == null;
+            && snapshot.pipelineOutcome() == null
+            && snapshot.payloadLength() == null
+            && snapshot.payloadSha256() == null;
     }
 
     private static boolean failed(DevOnlyExecSnapshot snapshot, String category) {
         return "FAILED".equals(snapshot.status())
-                && "FAILED".equals(snapshot.outcome())
-                && category.equals(snapshot.failureCategory());
+            && "FAILED".equals(snapshot.outcome())
+            && category.equals(snapshot.failureCategory());
     }
 
     private DevOnlyExecAcceptanceReport stopCreate(Command command, ExecCreateResult result, String detail) {
@@ -295,56 +295,56 @@ public final class DevOnlyExecAcceptance {
     }
 
     private static DevOnlyExecAcceptanceReport stop(
-            String detail,
-            boolean connectionReusable,
-            String requestKey,
-            boolean pipelineInvoked,
-            PipelineOutcome pipelineOutcome,
-            DevOnlyExecSnapshot snapshot) {
+        String detail,
+        boolean connectionReusable,
+        String requestKey,
+        boolean pipelineInvoked,
+        PipelineOutcome pipelineOutcome,
+        DevOnlyExecSnapshot snapshot) {
         return report(DevOnlyExecAcceptanceReport.Stage.STOPPED, detail, pipelineInvoked, pipelineOutcome,
-                connectionReusable, requestKey, snapshot);
+            connectionReusable, requestKey, snapshot);
     }
 
     private static DevOnlyExecAcceptanceReport report(
-            DevOnlyExecAcceptanceReport.Stage stage,
-            String detail,
-            boolean pipelineInvoked,
-            PipelineOutcome pipelineOutcome,
-            boolean connectionReusable,
-            String requestKey,
-            DevOnlyExecSnapshot snapshot) {
+        DevOnlyExecAcceptanceReport.Stage stage,
+        String detail,
+        boolean pipelineInvoked,
+        PipelineOutcome pipelineOutcome,
+        boolean connectionReusable,
+        String requestKey,
+        DevOnlyExecSnapshot snapshot) {
         return new DevOnlyExecAcceptanceReport(
-                stage,
-                detail,
-                pipelineInvoked,
-                pipelineOutcome,
-                connectionReusable,
-                requestKey,
-                snapshot == null ? null : snapshot.status(),
-                snapshot == null ? null : snapshot.failureCategory(),
-                snapshot == null ? null : snapshot.pipelineOutcome(),
-                snapshot == null ? null : snapshot.payloadLength(),
-                snapshot == null ? null : snapshot.payloadSha256());
+            stage,
+            detail,
+            pipelineInvoked,
+            pipelineOutcome,
+            connectionReusable,
+            requestKey,
+            snapshot == null ? null : snapshot.status(),
+            snapshot == null ? null : snapshot.failureCategory(),
+            snapshot == null ? null : snapshot.pipelineOutcome(),
+            snapshot == null ? null : snapshot.payloadLength(),
+            snapshot == null ? null : snapshot.payloadSha256());
     }
 
     /**
      * 一次验收所需的显式参数和已有组件。原文按调用方给出的字节处理。
      */
     public record Command(
-            boolean explicitlyEnabled,
-            String placement,
-            String scope,
-            String host,
-            int port,
-            String database,
-            String requestKey,
-            String taskType,
-            byte[] payload,
-            DevOnlyExecTaskStore tasks,
-            RawPayloadStore payloads,
-            DevOnlyRawPayloadIntegrityReader integrity,
-            SinglePassPipeline pipeline,
-            Clock clock) {
+        boolean explicitlyEnabled,
+        String placement,
+        String scope,
+        String host,
+        int port,
+        String database,
+        String requestKey,
+        String taskType,
+        byte[] payload,
+        DevOnlyExecTaskStore tasks,
+        RawPayloadStore payloads,
+        DevOnlyRawPayloadIntegrityReader integrity,
+        SinglePassPipeline pipeline,
+        Clock clock) {
 
         public Command {
             if (tasks == null || payloads == null || integrity == null || pipeline == null || clock == null) {
