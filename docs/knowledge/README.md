@@ -61,8 +61,9 @@
 | 项 | 值 |
 | --- | --- |
 | 编写日期 | 2026-12-02 |
-| 当前 HEAD | `3d18fcdea1c7b8b4549dbce0bce18857c958490a` |
-| 当前状态快照 | 2026-12-02 00:05 +0800 |
+| 工作树 HEAD | `5fdccd58873332d019016a9b4f6028d25ca3204a`（与 `origin/main` 一致；核对于 2026-12-02 文档一致性修订） |
+| P2-02 实现代码基线 | `f4de03c`、`61bde17`（不是 HEAD） |
+| 当前状态快照 | [工程当前状态](../development/工程当前状态.md) 2026-12-02 14:00 +0800 |
 | 主要代码证据 | 当前工作树的 Java 源码、POM、`application*.yml`、`dev-only/*.sql`、`scripts/*.sh` |
 | 主要文档证据 | ADR-0001 至 ADR-0006、`docs/architecture/scheduling.md`、Stage C P0/P1/P2-01 记录、ODS 第一阶段报告、DEV_ONLY Task-Worker 报告 |
 | 未执行事项 | 本套文档编写期间没有重新运行构建、测试、Company 验收或任何数据库写入 |
