@@ -1,5 +1,6 @@
 package com.mtx.rdp.core.standardization;
 
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -11,6 +12,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * 3. 使用 putIfAbsent 保证先写下的记录胜出，后到者不覆盖。
  * 4. UNMAPPED 与 CONFLICT 不产生标准化身份。MAPPED 可以对应多条标准化身份。
  * 5. 不读取契约快照，不提取或标准化金额，不访问数据库，也不实现事务 A/B 或 Writer。
+ * 6. {@link #registerCanonicalObservation} 与 {@link #registerCanonicalNormalization} 只走规范摘要路径。
+ *    {@link #registerObservation(FieldFact)} 与 {@link #registerNormalization(NormalizationIdentity, ContentDigest)}
+ *    仍接受调用方传入的字节，供容器与边界测试使用，不要在同一条业务路径上与规范入口混用。
  * </pre>
  */
 public final class InMemoryIdentityRegistry {
@@ -42,6 +46,32 @@ public final class InMemoryIdentityRegistry {
     }
 
     /**
+     * 用 v1 观察摘要构造字段事实并登记。不接收手工摘要字节。
+     */
+    public ObservationRegisterResult registerCanonicalObservation(
+            ObservationIdentity observationIdentity,
+            Optional<String> rawText,
+            Presence presence,
+            FieldExecutionStatus executionStatus,
+            Optional<String> mappingVersionId,
+            Optional<String> conflictDecisionId,
+            Optional<String> proposedType,
+            String taskId,
+            Instant observedAt) {
+        FieldFact fact = FieldFact.withCanonicalContentDigest(
+                observationIdentity,
+                rawText,
+                presence,
+                executionStatus,
+                mappingVersionId,
+                conflictDecisionId,
+                proposedType,
+                taskId,
+                observedAt);
+        return registerObservation(fact);
+    }
+
+    /**
      * 按标准化身份登记内容摘要。要求对应观察事实已经是 MAPPED。
      */
     public NormalizationRegisterResult registerNormalization(
@@ -68,6 +98,17 @@ public final class InMemoryIdentityRegistry {
             return new NormalizationRegisterResult.Existing(existing);
         }
         return new NormalizationRegisterResult.Conflict(existing);
+    }
+
+    /**
+     * 用 v1 标准化摘要登记。不接收手工摘要字节。
+     */
+    public NormalizationRegisterResult registerCanonicalNormalization(
+            NormalizationIdentity identity, NormalizationDigestInput input) {
+        if (input == null) {
+            throw new IllegalArgumentException("标准化摘要输入不能为空");
+        }
+        return registerNormalization(identity, ContentDigestCalculator.normalization(input));
     }
 
     /**

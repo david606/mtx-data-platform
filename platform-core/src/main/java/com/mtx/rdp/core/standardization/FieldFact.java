@@ -12,6 +12,7 @@ import java.util.Optional;
  * 4. UNMAPPED 不引用映射版本或冲突决定；建议类型可空，用于 ALLOWED_AS_UNIDENTIFIED 保留类型编码。
  * 5. taskId 和 observedAt 只用于追溯，不进入观察身份或标准化身份。
  * 6. 本类型不提取字段、不匹配映射、不标准化，也不访问数据库。
+ * 7. 登记闭环应使用 {@link #withCanonicalContentDigest} 生成观察摘要，不要与手工摘要混用在同一条业务路径上。
  * </pre>
  */
 public record FieldFact(
@@ -148,5 +149,34 @@ public record FieldFact(
         if (value.isPresent() && value.get().isBlank()) {
             throw new IllegalArgumentException(name + "不能为空白");
         }
+    }
+
+    /**
+     * 按 v1 规则计算观察摘要并构造字段事实。
+     * 身份、执行状态、taskId 和 observedAt 不参与摘要计算。
+     */
+    public static FieldFact withCanonicalContentDigest(
+            ObservationIdentity observationIdentity,
+            Optional<String> rawText,
+            Presence presence,
+            FieldExecutionStatus executionStatus,
+            Optional<String> mappingVersionId,
+            Optional<String> conflictDecisionId,
+            Optional<String> proposedType,
+            String taskId,
+            Instant observedAt) {
+        ContentDigest contentDigest = ContentDigestCalculator.observation(
+                presence, rawText, mappingVersionId, conflictDecisionId, proposedType);
+        return new FieldFact(
+                observationIdentity,
+                rawText,
+                presence,
+                executionStatus,
+                mappingVersionId,
+                conflictDecisionId,
+                proposedType,
+                contentDigest,
+                taskId,
+                observedAt);
     }
 }
