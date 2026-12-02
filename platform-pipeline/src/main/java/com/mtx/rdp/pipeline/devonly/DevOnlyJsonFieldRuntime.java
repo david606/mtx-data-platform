@@ -164,7 +164,7 @@ public final class DevOnlyJsonFieldRuntime {
                     slot.snapshot.fieldMappings(),
                     slot.submission.taskId(),
                     slot.submission.observedAt());
-            slot.outcome = executor.execute(resolvedRequest, registry);
+            slot.outcome = executor.execute(resolvedRequest, new InMemoryDevOnlyFieldIdentityRegistry(registry));
             if (!slot.status.canMoveTo(ExecTaskStatus.SUCCEEDED)) {
                 throw new IllegalStateException("任务状态不能完成");
             }
@@ -328,6 +328,6 @@ public final class DevOnlyJsonFieldRuntime {
     @FunctionalInterface
     interface DevOnlyJsonFieldExecutor {
 
-        DevOnlyJsonFieldOutcome execute(DevOnlyJsonFieldRequest request, InMemoryIdentityRegistry registry);
+        DevOnlyJsonFieldOutcome execute(DevOnlyJsonFieldRequest request, DevOnlyFieldIdentityRegistry registry);
     }
 }

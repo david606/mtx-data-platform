@@ -2,7 +2,6 @@ package com.mtx.rdp.pipeline.devonly;
 
 import com.mtx.rdp.core.standardization.ConversionRuleVersion;
 import com.mtx.rdp.core.standardization.FieldExecutionStatus;
-import com.mtx.rdp.core.standardization.InMemoryIdentityRegistry;
 import com.mtx.rdp.core.standardization.NormalizationDigestInput;
 import com.mtx.rdp.core.standardization.NormalizationIdentity;
 import com.mtx.rdp.core.standardization.NormalizationRegisterResult;
@@ -40,7 +39,7 @@ public final class DevOnlyCanonicalRegistration {
     /**
      * 登记这一条夹具字段。
      */
-    public DevOnlyRegistrationOutcome execute(DevOnlyRegistrationRequest request, InMemoryIdentityRegistry registry) {
+    public DevOnlyRegistrationOutcome execute(DevOnlyRegistrationRequest request, DevOnlyFieldIdentityRegistry registry) {
         if (request == null || registry == null) {
             throw new IllegalArgumentException("DEV_ONLY 登记输入不能为空");
         }
@@ -91,7 +90,7 @@ public final class DevOnlyCanonicalRegistration {
             String taskId,
             Instant observedAt,
             boolean allowsNormalization,
-            InMemoryIdentityRegistry registry) {
+            DevOnlyFieldIdentityRegistry registry) {
         ObservationRegisterResult observation = registry.registerCanonicalObservation(
                 observationIdentity,
                 rawText,

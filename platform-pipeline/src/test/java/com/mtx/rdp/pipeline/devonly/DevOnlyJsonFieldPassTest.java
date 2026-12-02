@@ -45,11 +45,11 @@ class DevOnlyJsonFieldPassTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
         DevOnlyJsonFieldOutcome.Registered registered = registered(
-                pass.execute(request("{\"item\":\"tea\"}", "item", List.of(ITEM)), registry));
+                pass.execute(request("{\"item\":\"tea\"}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals(Presence.OTHER_TEXT, registered.presence());
         DevOnlyJsonFieldOutcome.Registered escaped = registered(pass.execute(
-                request("{\"item\":\"a\\\"b\"}", "item", List.of(ITEM)), new InMemoryIdentityRegistry()));
+                request("{\"item\":\"a\\\"b\"}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(new InMemoryIdentityRegistry())));
         assertEquals(Optional.of("a\"b"), escaped.literal());
         assertEquals(Optional.of("tea"), registered.literal());
         assertEquals(FieldExecutionStatus.MAPPED, registered.executionStatus());
@@ -63,7 +63,7 @@ class DevOnlyJsonFieldPassTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
         DevOnlyJsonFieldOutcome.Registered registered = registered(
-                pass.execute(request("{\"amount\":42}", "amount", List.of(AMOUNT)), registry));
+                pass.execute(request("{\"amount\":42}", "amount", List.of(AMOUNT)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals(Presence.NUMERIC_TEXT, registered.presence());
         assertEquals(Optional.of("42"), registered.literal());
@@ -74,7 +74,7 @@ class DevOnlyJsonFieldPassTest {
     @Test
     void numericZeroStaysDistinctFromText() {
         DevOnlyJsonFieldOutcome.Registered registered = registered(pass.execute(
-                request("{\"amount\":0.00}", "amount", List.of(AMOUNT)), new InMemoryIdentityRegistry()));
+                request("{\"amount\":0.00}", "amount", List.of(AMOUNT)), InMemoryDevOnlyFieldIdentityRegistry.of(new InMemoryIdentityRegistry())));
 
         assertEquals(Presence.NUMERIC_ZERO, registered.presence());
         assertEquals(Optional.of("0.00"), registered.literal());
@@ -85,7 +85,7 @@ class DevOnlyJsonFieldPassTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
         DevOnlyJsonFieldOutcome.Registered registered = registered(
-                pass.execute(request("{}", "item", List.of(ITEM)), registry));
+                pass.execute(request("{}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals(Presence.ABSENT, registered.presence());
         assertEquals(Optional.empty(), registered.literal());
@@ -97,7 +97,7 @@ class DevOnlyJsonFieldPassTest {
     @Test
     void jsonNullIsPresentNull() {
         DevOnlyJsonFieldOutcome.Registered registered = registered(pass.execute(
-                request("{\"item\":null}", "item", List.of(ITEM)), new InMemoryIdentityRegistry()));
+                request("{\"item\":null}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(new InMemoryIdentityRegistry())));
 
         assertEquals(Presence.PRESENT_NULL, registered.presence());
         assertEquals(Optional.empty(), registered.literal());
@@ -107,7 +107,7 @@ class DevOnlyJsonFieldPassTest {
     @Test
     void emptyStringIsEmptyString() {
         DevOnlyJsonFieldOutcome.Registered registered = registered(pass.execute(
-                request("{\"item\":\"\"}", "item", List.of(ITEM)), new InMemoryIdentityRegistry()));
+                request("{\"item\":\"\"}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(new InMemoryIdentityRegistry())));
 
         assertEquals(Presence.EMPTY_STRING, registered.presence());
         assertEquals(Optional.of(""), registered.literal());
@@ -119,7 +119,7 @@ class DevOnlyJsonFieldPassTest {
 
         DevOnlyJsonFieldOutcome.NotScalar outcome = assertInstanceOf(
                 DevOnlyJsonFieldOutcome.NotScalar.class,
-                pass.execute(request("{\"item\":{\"nested\":1}}", "item", List.of(ITEM)), registry));
+                pass.execute(request("{\"item\":{\"nested\":1}}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals("OBJECT", outcome.valueKind());
         assertTrue(registry.findObservation(observationIdentity("item")).isEmpty());
@@ -131,7 +131,7 @@ class DevOnlyJsonFieldPassTest {
 
         DevOnlyJsonFieldOutcome.NotScalar outcome = assertInstanceOf(
                 DevOnlyJsonFieldOutcome.NotScalar.class,
-                pass.execute(request("{\"item\":[1]}", "item", List.of(ITEM)), registry));
+                pass.execute(request("{\"item\":[1]}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals("ARRAY", outcome.valueKind());
         assertTrue(registry.findObservation(observationIdentity("item")).isEmpty());
@@ -143,7 +143,7 @@ class DevOnlyJsonFieldPassTest {
 
         DevOnlyJsonFieldOutcome.NotScalar outcome = assertInstanceOf(
                 DevOnlyJsonFieldOutcome.NotScalar.class,
-                pass.execute(request("{\"item\":true}", "item", List.of(ITEM)), registry));
+                pass.execute(request("{\"item\":true}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals("BOOLEAN", outcome.valueKind());
         assertTrue(registry.findObservation(observationIdentity("item")).isEmpty());
@@ -175,7 +175,7 @@ class DevOnlyJsonFieldPassTest {
 
         DevOnlyJsonFieldOutcome.Rejected rejected = assertInstanceOf(
                 DevOnlyJsonFieldOutcome.Rejected.class,
-                pass.execute(request("{", "item", List.of(ITEM)), registry));
+                pass.execute(request("{", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals("DEV_ONLY 报文不是合法 JSON", rejected.reason());
         assertTrue(registry.findObservation(observationIdentity("item")).isEmpty());
@@ -187,7 +187,7 @@ class DevOnlyJsonFieldPassTest {
         DevOnlyFieldMapping blocked = new DevOnlyFieldMapping("item", "ITEM.NAME", "mv-1", false);
 
         DevOnlyJsonFieldOutcome.Registered registered = registered(
-                pass.execute(request("{\"item\":\"tea\"}", "item", List.of(blocked)), registry));
+                pass.execute(request("{\"item\":\"tea\"}", "item", List.of(blocked)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals(FieldExecutionStatus.MAPPED, registered.executionStatus());
         assertTrue(registered.normalization().isEmpty());
@@ -199,7 +199,7 @@ class DevOnlyJsonFieldPassTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
         DevOnlyJsonFieldOutcome.Registered registered = registered(
-                pass.execute(request("{\"item\":\"tea\"}", "item", List.of()), registry));
+                pass.execute(request("{\"item\":\"tea\"}", "item", List.of()), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals(FieldExecutionStatus.UNMAPPED, registered.executionStatus());
         assertTrue(registered.normalization().isEmpty());
@@ -210,8 +210,8 @@ class DevOnlyJsonFieldPassTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
         DevOnlyJsonFieldRequest request = request("{\"item\":\"tea\"}", "item", List.of(ITEM));
 
-        DevOnlyJsonFieldOutcome.Registered first = registered(pass.execute(request, registry));
-        DevOnlyJsonFieldOutcome.Registered second = registered(pass.execute(request, registry));
+        DevOnlyJsonFieldOutcome.Registered first = registered(pass.execute(request, InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
+        DevOnlyJsonFieldOutcome.Registered second = registered(pass.execute(request, InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertSame(
                 assertInstanceOf(ObservationRegisterResult.Accepted.class, first.observation()).registered(),
@@ -226,10 +226,10 @@ class DevOnlyJsonFieldPassTest {
     @Test
     void changedContentConflictsAndKeepsFirstNormalization() {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
-        pass.execute(request("{\"item\":\"tea\"}", "item", List.of(ITEM)), registry);
+        pass.execute(request("{\"item\":\"tea\"}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry));
 
         DevOnlyJsonFieldOutcome.Registered conflict = registered(
-                pass.execute(request("{\"item\":\"coffee\"}", "item", List.of(ITEM)), registry));
+                pass.execute(request("{\"item\":\"coffee\"}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertInstanceOf(ObservationRegisterResult.Conflict.class, conflict.observation());
         assertTrue(conflict.normalization().isEmpty());
@@ -242,11 +242,11 @@ class DevOnlyJsonFieldPassTest {
     @Test
     void differentMappingVersionConflictsOnTheSameIdentity() {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
-        pass.execute(request("{\"item\":\"tea\"}", "item", List.of(ITEM)), registry);
+        pass.execute(request("{\"item\":\"tea\"}", "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry));
         DevOnlyFieldMapping nextVersion = new DevOnlyFieldMapping("item", "ITEM.NAME", "mv-2", true);
 
         DevOnlyJsonFieldOutcome.Registered conflict = registered(
-                pass.execute(request("{\"item\":\"tea\"}", "item", List.of(nextVersion)), registry));
+                pass.execute(request("{\"item\":\"tea\"}", "item", List.of(nextVersion)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         ObservationRegisterResult.Conflict observation =
                 assertInstanceOf(ObservationRegisterResult.Conflict.class, conflict.observation());
@@ -263,7 +263,7 @@ class DevOnlyJsonFieldPassTest {
         DevOnlyFieldMapping other = new DevOnlyFieldMapping("item", "ITEM.OTHER", "mv-9", true);
 
         DevOnlyJsonFieldOutcome.Registered registered = registered(pass.execute(
-                request("{\"item\":\"tea\"}", "item", List.of(ITEM, other)), registry));
+                request("{\"item\":\"tea\"}", "item", List.of(ITEM, other)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals(FieldExecutionStatus.CONFLICT, registered.executionStatus());
         assertEquals(Optional.of(DevOnlyJsonFieldPass.CONFLICT_DECISION_ID),
@@ -280,7 +280,7 @@ class DevOnlyJsonFieldPassTest {
         DevOnlyJsonFieldRequest request = request(original, "item", List.of(ITEM));
         original[0] = 'x';
 
-        pass.execute(request, new InMemoryIdentityRegistry());
+        pass.execute(request, InMemoryDevOnlyFieldIdentityRegistry.of(new InMemoryIdentityRegistry()));
         byte[] returned = request.rawPayload();
         returned[1] = 'y';
 
@@ -292,7 +292,7 @@ class DevOnlyJsonFieldPassTest {
 
         DevOnlyJsonFieldOutcome.Rejected rejected = assertInstanceOf(
                 DevOnlyJsonFieldOutcome.Rejected.class,
-                pass.execute(request(json, "item", List.of(ITEM)), registry));
+                pass.execute(request(json, "item", List.of(ITEM)), InMemoryDevOnlyFieldIdentityRegistry.of(registry)));
 
         assertEquals("DEV_ONLY 报文不是合法 JSON", rejected.reason());
         assertTrue(registry.findObservation(observationIdentity("item")).isEmpty());

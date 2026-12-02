@@ -38,7 +38,7 @@ class DevOnlyCanonicalRegistrationTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
         DevOnlyRegistrationOutcome.Completed completed = completed(
-                registration.execute(request("88.50", FieldExecutionStatus.MAPPED, "task-1"), registry));
+                registration.execute(request("88.50", FieldExecutionStatus.MAPPED, "task-1"), new InMemoryDevOnlyFieldIdentityRegistry(registry)));
 
         assertEquals("88.50", completed.fieldText());
         assertEquals(Presence.OTHER_TEXT, completed.presence());
@@ -54,9 +54,9 @@ class DevOnlyCanonicalRegistrationTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
         DevOnlyRegistrationRequest request = request("88.50", FieldExecutionStatus.MAPPED, "task-1");
 
-        DevOnlyRegistrationOutcome.Completed first = completed(registration.execute(request, registry));
+        DevOnlyRegistrationOutcome.Completed first = completed(registration.execute(request, new InMemoryDevOnlyFieldIdentityRegistry(registry)));
         DevOnlyRegistrationOutcome.Completed second = completed(registration.execute(
-                request("88.50", FieldExecutionStatus.MAPPED, "task-2"), registry));
+                request("88.50", FieldExecutionStatus.MAPPED, "task-2"), new InMemoryDevOnlyFieldIdentityRegistry(registry)));
 
         ObservationRegisterResult.Existing observation =
                 assertInstanceOf(ObservationRegisterResult.Existing.class, second.observation());
@@ -74,10 +74,10 @@ class DevOnlyCanonicalRegistrationTest {
     @Test
     void changedPayloadConflictsAndKeepsFirstNormalization() {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
-        registration.execute(request("88.50", FieldExecutionStatus.MAPPED, "task-1"), registry);
+        registration.execute(request("88.50", FieldExecutionStatus.MAPPED, "task-1"), new InMemoryDevOnlyFieldIdentityRegistry(registry));
 
         DevOnlyRegistrationOutcome.Completed conflict = completed(
-                registration.execute(request("99.00", FieldExecutionStatus.MAPPED, "task-2"), registry));
+                registration.execute(request("99.00", FieldExecutionStatus.MAPPED, "task-2"), new InMemoryDevOnlyFieldIdentityRegistry(registry)));
 
         assertInstanceOf(ObservationRegisterResult.Conflict.class, conflict.observation());
         assertTrue(conflict.normalization().isEmpty());
@@ -117,7 +117,7 @@ class DevOnlyCanonicalRegistrationTest {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
         DevOnlyRegistrationOutcome.Completed completed = completed(registration.execute(
-                request("88.50", FieldExecutionStatus.UNMAPPED, "task-1"), registry));
+                request("88.50", FieldExecutionStatus.UNMAPPED, "task-1"), new InMemoryDevOnlyFieldIdentityRegistry(registry)));
 
         assertInstanceOf(ObservationRegisterResult.Accepted.class, completed.observation());
         assertTrue(completed.normalization().isEmpty());

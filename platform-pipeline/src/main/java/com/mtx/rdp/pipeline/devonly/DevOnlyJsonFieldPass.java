@@ -52,7 +52,7 @@ public final class DevOnlyJsonFieldPass {
     /**
      * 解析、提取、映射并登记这一条字段。
      */
-    public DevOnlyJsonFieldOutcome execute(DevOnlyJsonFieldRequest request, InMemoryIdentityRegistry registry) {
+    public DevOnlyJsonFieldOutcome execute(DevOnlyJsonFieldRequest request, DevOnlyFieldIdentityRegistry registry) {
         if (request == null || registry == null) {
             throw new IllegalArgumentException("DEV_ONLY JSON 输入不能为空");
         }
@@ -111,7 +111,7 @@ public final class DevOnlyJsonFieldPass {
 
     private DevOnlyJsonFieldOutcome register(
             DevOnlyJsonFieldRequest request,
-            InMemoryIdentityRegistry registry,
+            DevOnlyFieldIdentityRegistry registry,
             Presence presence,
             Optional<String> literal,
             Classification classification) {
