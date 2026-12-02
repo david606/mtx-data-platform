@@ -3,6 +3,7 @@ package com.mtx.rdp.writer.devonly.json;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mtx.rdp.core.contract.ExternalContractVersion;
@@ -211,6 +212,181 @@ class DevOnlyJsonTaskStoreTest {
         assertTrue(draft.toString().contains("rawPayloadBytes="));
     }
 
+    @Test
+    void draftRejectsNullRawPayload() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new DevOnlyJsonTaskSubmitDraft(
+                        true,
+                        null,
+                        RawPayloadRef.parse("00112233-4455-4677-8899-aabbccddeeff"),
+                        "snap-1",
+                        "item",
+                        "task-1",
+                        MOMENT));
+    }
+
+    @Test
+    void draftRejectsEmptyRawPayload() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new DevOnlyJsonTaskSubmitDraft(
+                        true,
+                        new byte[0],
+                        RawPayloadRef.parse("00112233-4455-4677-8899-aabbccddeeff"),
+                        "snap-1",
+                        "item",
+                        "task-1",
+                        MOMENT));
+    }
+
+    @Test
+    void draftKeepsDefensiveRawPayloadCopy() {
+        byte[] source = "{\"item\":\"tea\"}".getBytes();
+        DevOnlyJsonTaskSubmitDraft draft = draft("task-1");
+        source[0] = 'X';
+        assertEquals('{', draft.rawPayload()[0]);
+    }
+
+    @Test
+    void submitRollbackSuccessRestoresAutoCommit() {
+        Script script = new Script();
+        script.failInsertTask = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, store.submit(draft("task-1"), publishedSnapshot(), MOMENT));
+
+        assertEquals(1, script.rollbacks);
+        assertTrue(script.calls.stream().anyMatch(call -> call.equals("setAutoCommit:true")));
+        assertFalse(script.closed);
+    }
+
+    @Test
+    void submitRollbackFailureClosesConnectionWithoutAutoCommit() {
+        Script script = new Script();
+        script.failInsertTask = true;
+        script.rollbackFailure = new SQLException("rollback failed");
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult result = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.CommitUnknown.class, result);
+        assertEquals(1, script.rollbacks);
+        assertTrue(script.closed);
+        assertEquals(0, script.calls.stream().filter(call -> call.equals("setAutoCommit:true")).count());
+        assertFalse(script.sql.contains(DevOnlyJsonTaskSql.INSERT_CONTRACT));
+    }
+
+    @Test
+    void restoreAutoCommitFailureReleasesConnection() {
+        Script script = new Script();
+        script.failInsertTask = true;
+        script.setAutoCommitFailure = new SQLException("setAutoCommit failed");
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult result = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, result);
+        assertEquals(1, script.rollbacks);
+        assertTrue(script.closed);
+        assertEquals("close", script.calls.get(script.calls.size() - 1));
+    }
+
+    @Test
+    void discardConnectionIsIdempotent() {
+        Script script = new Script();
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+        store.discardConnection();
+        store.discardConnection();
+        assertEquals(1, script.calls.stream().filter("close"::equals).count());
+    }
+
+    @Test
+    void claimRollbackFailureDoesNotExecuteFurtherSql() {
+        Script script = new Script();
+        script.pendingTaskId = "task-1";
+        script.claimUpdateCount = 0;
+        script.rollbackFailure = new SQLException("rollback failed");
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        assertInstanceOf(DevOnlyJsonClaimResult.CommitUnknown.class, store.claim("worker-1", MOMENT));
+        assertTrue(script.closed);
+        assertEquals(0, script.commits);
+        assertEquals(0, script.calls.stream().filter(call -> call.equals("setAutoCommit:true")).count());
+    }
+
+    @Test
+    void commitUnknownDoesNotTriggerImplicitRetry() {
+        Script script = new Script();
+        script.commitFailure = new SQLException("commit failed");
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult first = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+        assertInstanceOf(DevOnlyJsonSubmitResult.CommitUnknown.class, first);
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, store.submit(draft("task-2"), publishedSnapshot(), MOMENT));
+        assertEquals(1, script.calls.stream().filter("commit"::equals).count());
+    }
+
+    @Test
+    void duplicateKeyOnTaskInsertRejectedWithRollback() {
+        Script script = new Script();
+        script.duplicateOnTaskInsert = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.Rejected.class, store.submit(draft("task-1"), publishedSnapshot(), MOMENT));
+        assertEquals(1, script.rollbacks);
+        assertEquals(0, script.commits);
+    }
+
+    @Test
+    void duplicateKeyOnContractInsertIsDefiniteFailure() {
+        Script script = new Script();
+        script.duplicateOnContractInsert = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult result = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, result);
+        assertEquals(1, script.rollbacks);
+        assertFalse(result instanceof DevOnlyJsonSubmitResult.Rejected);
+    }
+
+    @Test
+    void duplicateKeyOnMappingInsertIsDefiniteFailure() {
+        Script script = new Script();
+        script.duplicateOnMappingInsert = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, store.submit(draft("task-1"), publishedSnapshot(), MOMENT));
+        assertEquals(1, script.rollbacks);
+    }
+
+    @Test
+    void duplicateKeyWhenPhaseUnknownIsDefiniteFailure() {
+        Script script = new Script();
+        script.duplicateOnExistsCheck = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult result = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, result);
+        assertEquals(1, script.rollbacks);
+    }
+
+    @Test
+    void discardExecutionRollbackFailureSkipsAutoCommit() {
+        Script script = runningScript("worker-1");
+        script.rollbackFailure = new SQLException("rollback failed");
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+        assertInstanceOf(DevOnlyJsonLockResult.Locked.class, store.lockForExecute("task-1", "worker-1"));
+
+        store.discardExecutionTransaction();
+
+        assertTrue(script.closed);
+        assertEquals(0, script.calls.stream().filter(call -> call.equals("setAutoCommit:true")).count());
+    }
+
     private static DevOnlyJsonTaskSubmitDraft draft(String taskId) {
         return new DevOnlyJsonTaskSubmitDraft(
                 true,
@@ -272,10 +448,15 @@ class DevOnlyJsonTaskStoreTest {
             return switch (method.getName()) {
                 case "getAutoCommit" -> script.autoCommit;
                 case "setAutoCommit" -> {
+                    script.calls.add("setAutoCommit:" + args[0]);
+                    if (script.setAutoCommitFailure != null && Boolean.TRUE.equals(args[0])) {
+                        throw script.setAutoCommitFailure;
+                    }
                     script.autoCommit = (Boolean) args[0];
                     yield null;
                 }
                 case "commit" -> {
+                    script.calls.add("commit");
                     if (script.commitFailure != null) {
                         throw script.commitFailure;
                     }
@@ -283,14 +464,16 @@ class DevOnlyJsonTaskStoreTest {
                     yield null;
                 }
                 case "rollback" -> {
+                    script.calls.add("rollback");
+                    script.rollbacks++;
                     if (script.rollbackFailure != null) {
                         throw script.rollbackFailure;
                     }
-                    script.rollbacks++;
                     yield null;
                 }
                 case "prepareStatement" -> statement(script, (String) args[0]);
                 case "close" -> {
+                    script.calls.add("close");
                     script.closed = true;
                     yield null;
                 }
@@ -309,7 +492,12 @@ class DevOnlyJsonTaskStoreTest {
             return switch (method.getName()) {
                 case "setString", "setBytes", "setTimestamp", "setInt", "setNull" -> null;
                 case "executeUpdate" -> updateCount(script, sql);
-                case "executeQuery" -> query(script, sql);
+                case "executeQuery" -> {
+                    if (script.duplicateOnExistsCheck && sql.equals(DevOnlyJsonTaskSql.SELECT_TASK_EXISTS)) {
+                        throw duplicateKey();
+                    }
+                    yield query(script, sql);
+                }
                 case "close" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
@@ -318,9 +506,16 @@ class DevOnlyJsonTaskStoreTest {
                 PreparedStatement.class.getClassLoader(), new Class<?>[] {PreparedStatement.class}, handler);
     }
 
+    private static SQLException duplicateKey() {
+        return new SQLException("Duplicate entry", "23000", DevOnlyJsonTaskSql.DUPLICATE_KEY);
+    }
+
     private static int updateCount(Script script, String sql) throws SQLException {
         if (sql.equals(DevOnlyJsonTaskSql.INSERT_TASK)) {
             script.insertTasks++;
+            if (script.duplicateOnTaskInsert) {
+                throw duplicateKey();
+            }
             if (script.failInsertTask) {
                 throw new SQLException("insert task");
             }
@@ -328,6 +523,9 @@ class DevOnlyJsonTaskStoreTest {
         }
         if (sql.equals(DevOnlyJsonTaskSql.INSERT_CONTRACT)) {
             script.insertContracts++;
+            if (script.duplicateOnContractInsert) {
+                throw duplicateKey();
+            }
             if (script.failInsertContract) {
                 throw new SQLException("insert contract");
             }
@@ -335,6 +533,9 @@ class DevOnlyJsonTaskStoreTest {
         }
         if (sql.equals(DevOnlyJsonTaskSql.INSERT_MAPPING)) {
             script.insertMappings++;
+            if (script.duplicateOnMappingInsert) {
+                throw duplicateKey();
+            }
             if (script.failInsertMapping) {
                 throw new SQLException("insert mapping");
             }
@@ -450,6 +651,7 @@ class DevOnlyJsonTaskStoreTest {
 
     private static final class Script {
         private final List<String> sql = new ArrayList<>();
+        private final List<String> calls = new ArrayList<>();
         private boolean autoCommit = true;
         private int commits;
         private int rollbacks;
@@ -470,5 +672,10 @@ class DevOnlyJsonTaskStoreTest {
         private int failUpdateCount = 1;
         private SQLException commitFailure;
         private SQLException rollbackFailure;
+        private SQLException setAutoCommitFailure;
+        private boolean duplicateOnTaskInsert;
+        private boolean duplicateOnContractInsert;
+        private boolean duplicateOnMappingInsert;
+        private boolean duplicateOnExistsCheck;
     }
 }

@@ -32,7 +32,11 @@ public final class DevOnlyJsonTaskStore {
 
     private boolean closed;
 
+    private boolean connectionPhysicallyClosed;
+
     private boolean executeTransactionOpen;
+
+    private SubmitWritePhase submitWritePhase = SubmitWritePhase.NONE;
 
     public DevOnlyJsonTaskStore(Connection connection) {
         if (connection == null) {
@@ -80,12 +84,17 @@ public final class DevOnlyJsonTaskStore {
             insertMappingCopies(draft.taskId(), snapshot);
             return finishSubmit(new DevOnlyJsonSubmitResult.Accepted(draft.taskId(), true));
         } catch (SQLException exception) {
-            if (duplicate(exception)) {
+            if (duplicate(exception) && submitWritePhase == SubmitWritePhase.TASK) {
                 return rollbackSubmitRejected("任务已存在");
+            }
+            if (duplicate(exception)) {
+                return rollbackSubmit("提交任务失败");
             }
             return rollbackSubmit("提交任务失败");
         } catch (IllegalArgumentException exception) {
             return rollbackSubmit("快照副本字段无效");
+        } finally {
+            submitWritePhase = SubmitWritePhase.NONE;
         }
     }
 
@@ -235,29 +244,29 @@ public final class DevOnlyJsonTaskStore {
     }
 
     public void discardExecutionTransaction() {
-        if (!executeTransactionOpen) {
+        if (!executeTransactionOpen || connectionPhysicallyClosed) {
             return;
         }
-        try {
-            connection.rollback();
-        } catch (SQLException ignored) {
-            closed = true;
+        if (!rollbackOrAbandon()) {
+            executeTransactionOpen = false;
+            return;
         }
         executeTransactionOpen = false;
-        restoreAutoCommit();
+        restoreAutoCommitAfterSuccessfulRollback();
     }
 
     public void discardConnection() {
-        if (closed) {
-            return;
+        if (!connectionPhysicallyClosed && executeTransactionOpen) {
+            if (rollbackOrAbandon()) {
+                executeTransactionOpen = false;
+                if (!connectionPhysicallyClosed) {
+                    restoreAutoCommitAfterSuccessfulRollback();
+                }
+            } else {
+                executeTransactionOpen = false;
+            }
         }
-        discardExecutionTransaction();
-        closed = true;
-        try {
-            connection.close();
-        } catch (SQLException exception) {
-            closed = true;
-        }
+        releaseConnectionPhysically();
     }
 
     private DevOnlyJsonTaskLoaded lockAndLoad(String taskId, String workerId) throws SQLException {
@@ -395,6 +404,7 @@ public final class DevOnlyJsonTaskStore {
 
     private void insertTask(DevOnlyJsonTaskSubmitDraft draft, DevOnlyJsonTaskSnapshotCopy snapshot, Instant createdAt)
             throws SQLException {
+        submitWritePhase = SubmitWritePhase.TASK;
         try (PreparedStatement statement = connection.prepareStatement(DevOnlyJsonTaskSql.INSERT_TASK)) {
             statement.setString(1, draft.taskId());
             statement.setInt(2, draft.devOnly() ? 1 : 0);
@@ -414,6 +424,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private void insertContractCopies(String taskId, DevOnlyJsonTaskSnapshotCopy snapshot) throws SQLException {
+        submitWritePhase = SubmitWritePhase.CONTRACT;
         int seq = 0;
         for (SnapshotContractVersionEntry entry : snapshot.entries()) {
             try (PreparedStatement statement = connection.prepareStatement(DevOnlyJsonTaskSql.INSERT_CONTRACT)) {
@@ -431,6 +442,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private void insertMappingCopies(String taskId, DevOnlyJsonTaskSnapshotCopy snapshot) throws SQLException {
+        submitWritePhase = SubmitWritePhase.MAPPING;
         int seq = 0;
         for (DevOnlyJsonFieldMappingCopy mapping : snapshot.fieldMappings()) {
             try (PreparedStatement statement = connection.prepareStatement(DevOnlyJsonTaskSql.INSERT_MAPPING)) {
@@ -518,7 +530,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private boolean connectionReusable() {
-        return readAutoCommit() != null && !closed;
+        return readAutoCommit() != null && !closed && !connectionPhysicallyClosed;
     }
 
     private DevOnlyJsonSubmitResult finishSubmit(DevOnlyJsonSubmitResult result) {
@@ -527,25 +539,21 @@ public final class DevOnlyJsonTaskStore {
         } catch (SQLException exception) {
             return new DevOnlyJsonSubmitResult.CommitUnknown(closeConnection("提交事务提交结果未知"), false);
         }
-        return withReusable(result, restoreAutoCommit());
+        return withReusable(result, restoreAutoCommitAfterSuccessfulRollback());
     }
 
     private DevOnlyJsonSubmitResult rollbackSubmit(String detail) {
-        try {
-            connection.rollback();
-        } catch (SQLException exception) {
-            return new DevOnlyJsonSubmitResult.CommitUnknown(closeConnection(detail + "，回滚失败"), false);
+        if (!rollbackOrAbandon()) {
+            return new DevOnlyJsonSubmitResult.CommitUnknown(detail + "，回滚失败", false);
         }
-        return withReusable(new DevOnlyJsonSubmitResult.DefiniteFailure(detail, true), restoreAutoCommit());
+        return withReusable(new DevOnlyJsonSubmitResult.DefiniteFailure(detail, true), restoreAutoCommitAfterSuccessfulRollback());
     }
 
     private DevOnlyJsonSubmitResult rollbackSubmitRejected(String reason) {
-        try {
-            connection.rollback();
-        } catch (SQLException exception) {
-            return new DevOnlyJsonSubmitResult.CommitUnknown(closeConnection(reason + "，回滚失败"), false);
+        if (!rollbackOrAbandon()) {
+            return new DevOnlyJsonSubmitResult.CommitUnknown(reason + "，回滚失败", false);
         }
-        return withReusable(new DevOnlyJsonSubmitResult.Rejected(reason, true), restoreAutoCommit());
+        return withReusable(new DevOnlyJsonSubmitResult.Rejected(reason, true), restoreAutoCommitAfterSuccessfulRollback());
     }
 
     private DevOnlyJsonSubmitResult withReusable(DevOnlyJsonSubmitResult result, boolean reusable) {
@@ -567,7 +575,7 @@ public final class DevOnlyJsonTaskStore {
         } catch (SQLException exception) {
             return new DevOnlyJsonClaimResult.CommitUnknown(closeConnection("领取提交结果未知"), false);
         }
-        boolean reusable = restoreAutoCommit();
+        boolean reusable = restoreAutoCommitAfterSuccessfulRollback();
         if (result instanceof DevOnlyJsonClaimResult.Claimed claimed) {
             return new DevOnlyJsonClaimResult.Claimed(claimed.taskId(), claimed.workerId(), reusable);
         }
@@ -575,22 +583,18 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private DevOnlyJsonClaimResult rollbackClaim(String detail) {
-        try {
-            connection.rollback();
-        } catch (SQLException exception) {
-            return new DevOnlyJsonClaimResult.CommitUnknown(closeConnection(detail + "，回滚失败"), false);
+        if (!rollbackOrAbandon()) {
+            return new DevOnlyJsonClaimResult.CommitUnknown(detail + "，回滚失败", false);
         }
-        return new DevOnlyJsonClaimResult.DefiniteFailure(detail, restoreAutoCommit());
+        return new DevOnlyJsonClaimResult.DefiniteFailure(detail, restoreAutoCommitAfterSuccessfulRollback());
     }
 
     private DevOnlyJsonLockResult rollbackLock(String detail) {
-        try {
-            connection.rollback();
-        } catch (SQLException exception) {
-            return new DevOnlyJsonLockResult.CommitUnknown(closeConnection(detail + "，回滚失败"), false);
+        if (!rollbackOrAbandon()) {
+            return new DevOnlyJsonLockResult.CommitUnknown(detail + "，回滚失败", false);
         }
-        restoreAutoCommit();
-        return new DevOnlyJsonLockResult.DefiniteFailure(detail, connectionReusable());
+        boolean reusable = restoreAutoCommitAfterSuccessfulRollback();
+        return new DevOnlyJsonLockResult.DefiniteFailure(detail, reusable);
     }
 
     private DevOnlyJsonCompleteResult finishCompleteExecution() {
@@ -599,19 +603,17 @@ public final class DevOnlyJsonTaskStore {
         } catch (SQLException exception) {
             return new DevOnlyJsonCompleteResult.CommitUnknown(closeConnection("完成提交结果未知"), false);
         }
-        return new DevOnlyJsonCompleteResult.Completed(restoreAutoCommit());
+        return new DevOnlyJsonCompleteResult.Completed(restoreAutoCommitAfterSuccessfulRollback());
     }
 
     private DevOnlyJsonCompleteResult rollbackCompleteExecution(String detail) {
-        try {
-            connection.rollback();
-        } catch (SQLException exception) {
+        if (!rollbackOrAbandon()) {
             executeTransactionOpen = false;
-            return new DevOnlyJsonCompleteResult.CommitUnknown(closeConnection(detail + "，回滚失败"), false);
+            return new DevOnlyJsonCompleteResult.CommitUnknown(detail + "，回滚失败", false);
         }
         executeTransactionOpen = false;
-        restoreAutoCommit();
-        return new DevOnlyJsonCompleteResult.DefiniteFailure(detail, connectionReusable());
+        boolean reusable = restoreAutoCommitAfterSuccessfulRollback();
+        return new DevOnlyJsonCompleteResult.DefiniteFailure(detail, reusable);
     }
 
     private DevOnlyJsonFailResult finishFail() {
@@ -620,41 +622,67 @@ public final class DevOnlyJsonTaskStore {
         } catch (SQLException exception) {
             return new DevOnlyJsonFailResult.CommitUnknown(closeConnection("失败记录提交结果未知"), false);
         }
-        return new DevOnlyJsonFailResult.Recorded(restoreAutoCommit());
+        return new DevOnlyJsonFailResult.Recorded(restoreAutoCommitAfterSuccessfulRollback());
     }
 
     private DevOnlyJsonFailResult rollbackFail(String detail) {
-        try {
-            connection.rollback();
-        } catch (SQLException exception) {
-            return new DevOnlyJsonFailResult.CommitUnknown(closeConnection(detail + "，回滚失败"), false);
+        if (!rollbackOrAbandon()) {
+            return new DevOnlyJsonFailResult.CommitUnknown(detail + "，回滚失败", false);
         }
-        return new DevOnlyJsonFailResult.Unchanged(detail, restoreAutoCommit());
+        return new DevOnlyJsonFailResult.Unchanged(detail, restoreAutoCommitAfterSuccessfulRollback());
     }
 
-    private boolean restoreAutoCommit() {
+    private boolean restoreAutoCommitAfterSuccessfulRollback() {
+        if (closed || connectionPhysicallyClosed) {
+            return false;
+        }
         try {
             connection.setAutoCommit(true);
             return true;
         } catch (SQLException exception) {
-            closed = true;
+            releaseConnectionPhysically();
+            return false;
+        }
+    }
+
+    private boolean rollbackOrAbandon() {
+        try {
+            connection.rollback();
+            return true;
+        } catch (SQLException exception) {
+            releaseConnectionPhysically();
             return false;
         }
     }
 
     private String closeConnection(String detail) {
+        releaseConnectionPhysically();
+        return detail;
+    }
+
+    private void releaseConnectionPhysically() {
         closed = true;
         executeTransactionOpen = false;
+        if (connectionPhysicallyClosed) {
+            return;
+        }
         try {
             connection.close();
-            return detail;
         } catch (SQLException exception) {
-            return detail + "，关闭连接失败";
+            closed = true;
         }
+        connectionPhysicallyClosed = true;
     }
 
     private static boolean duplicate(SQLException exception) {
         return exception.getErrorCode() == DevOnlyJsonTaskSql.DUPLICATE_KEY;
+    }
+
+    private enum SubmitWritePhase {
+        NONE,
+        TASK,
+        CONTRACT,
+        MAPPING
     }
 
     @FunctionalInterface

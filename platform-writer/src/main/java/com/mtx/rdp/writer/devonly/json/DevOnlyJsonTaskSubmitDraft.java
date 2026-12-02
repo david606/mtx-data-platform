@@ -16,9 +16,10 @@ public record DevOnlyJsonTaskSubmitDraft(
         Instant observedAt) {
 
     public DevOnlyJsonTaskSubmitDraft {
-        if (rawPayload != null) {
-            rawPayload = rawPayload.clone();
+        if (rawPayload == null || rawPayload.length == 0) {
+            throw new IllegalArgumentException("DEV_ONLY 任务草稿缺少原始报文");
         }
+        rawPayload = rawPayload.clone();
         if (rawPayloadRef == null) {
             throw new IllegalArgumentException("DEV_ONLY 任务草稿缺少原文引用");
         }
@@ -38,7 +39,7 @@ public record DevOnlyJsonTaskSubmitDraft(
 
     @Override
     public byte[] rawPayload() {
-        return rawPayload == null ? null : rawPayload.clone();
+        return rawPayload.clone();
     }
 
     @Override
@@ -46,7 +47,7 @@ public record DevOnlyJsonTaskSubmitDraft(
         return "DevOnlyJsonTaskSubmitDraft[taskId=" + taskId
                 + ", snapshotId=" + snapshotId
                 + ", fieldPath=" + fieldPath
-                + ", rawPayloadBytes=" + (rawPayload == null ? 0 : rawPayload.length)
+                + ", rawPayloadBytes=" + rawPayload.length
                 + "]";
     }
 }
