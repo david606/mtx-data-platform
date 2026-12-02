@@ -7,9 +7,7 @@ package com.mtx.rdp.core.standardization;
  * 2. 本类型不执行标准化，不访问数据库。
  * </pre>
  */
-public record NormalizationRegistration(
-        NormalizationIdentity identity,
-        ContentDigest contentDigest) {
+public record NormalizationRegistration(NormalizationIdentity identity, ContentDigest contentDigest) {
 
     public NormalizationRegistration {
         if (identity == null) {
