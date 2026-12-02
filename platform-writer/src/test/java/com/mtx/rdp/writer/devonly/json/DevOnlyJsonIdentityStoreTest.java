@@ -349,6 +349,77 @@ class DevOnlyJsonIdentityStoreTest {
         assertTrue(observation >= 0 && observation < normalization && normalization < complete);
     }
 
+    @Test
+    void insertedMappedObservationAllowsNormalization() {
+        Script script = new Script();
+        DevOnlyJsonTaskStore store = locked(script);
+        assertInstanceOf(DevOnlyJsonObservationWriteResult.Inserted.class, store.registerObservation(fact("amount", statusMapped(), digest(1))));
+
+        assertInstanceOf(
+                DevOnlyJsonNormalizationWriteResult.Inserted.class,
+                store.registerNormalization(normalization("amount"), digest(3), "task-1"));
+        assertEquals(1, script.normalizations.size());
+    }
+
+    @Test
+    void existingMappedObservationAllowsNormalization() {
+        Script script = new Script();
+        DevOnlyJsonTaskStore store = locked(script);
+        store.registerObservation(fact("amount", statusMapped(), digest(1)));
+
+        assertInstanceOf(DevOnlyJsonObservationWriteResult.Existing.class, store.registerObservation(fact("amount", statusMapped(), digest(1))));
+        assertInstanceOf(
+                DevOnlyJsonNormalizationWriteResult.Inserted.class,
+                store.registerNormalization(normalization("amount"), digest(3), "task-1"));
+    }
+
+    @Test
+    void observationConflictBlocksNormalizationEvenWhenHistoryIsMapped() {
+        Script script = new Script();
+        DevOnlyJsonTaskStore store = locked(script);
+        store.registerObservation(fact("amount", statusMapped(), digest(1)));
+        assertInstanceOf(DevOnlyJsonCompleteResult.Completed.class, store.complete("task-1", "worker-1", completion()));
+        assertInstanceOf(DevOnlyJsonLockResult.Locked.class, store.lockForExecute("task-1", "worker-1"));
+        assertInstanceOf(DevOnlyJsonObservationWriteResult.Conflict.class, store.registerObservation(fact("amount", statusMapped(), digest(2))));
+        int inserts = count(script, DevOnlyJsonIdentitySql.INSERT_NORMALIZATION);
+
+        DevOnlyJsonNormalizationWriteResult rejected = store.registerNormalization(normalization("amount"), digest(3), "task-1");
+
+        assertInstanceOf(DevOnlyJsonNormalizationWriteResult.Rejected.class, rejected);
+        assertEquals(inserts, count(script, DevOnlyJsonIdentitySql.INSERT_NORMALIZATION));
+        assertEquals(0, script.rollbacks);
+    }
+
+    @Test
+    void observationTaskIdMustMatchExecution() {
+        Script script = new Script();
+        DevOnlyJsonTaskStore store = locked(script);
+
+        DevOnlyJsonObservationWriteResult result =
+                store.registerObservation(fact("amount", statusMapped(), digest(1), "task-2"));
+
+        assertInstanceOf(DevOnlyJsonObservationWriteResult.DefiniteFailure.class, result);
+        assertEquals(0, count(script, DevOnlyJsonIdentitySql.INSERT_OBSERVATION));
+        assertEquals(0, script.rollbacks);
+    }
+
+    @Test
+    void normalizationTaskIdMustMatchExecution() {
+        Script script = new Script();
+        DevOnlyJsonTaskStore store = locked(script);
+        store.registerObservation(fact("amount", statusMapped(), digest(1)));
+
+        DevOnlyJsonNormalizationWriteResult rejected = store.registerNormalization(normalization("amount"), digest(3), "task-2");
+
+        assertInstanceOf(DevOnlyJsonNormalizationWriteResult.Rejected.class, rejected);
+        assertEquals(0, count(script, DevOnlyJsonIdentitySql.INSERT_NORMALIZATION));
+        assertEquals(0, script.rollbacks);
+    }
+
+    private static int count(Script script, String sql) {
+        return (int) script.sql.stream().filter(sql::equals).count();
+    }
+
     private static void assertLimit(FieldFact fact) {
         Script script = new Script();
         DevOnlyJsonTaskStore store = locked(script);
@@ -373,6 +444,10 @@ class DevOnlyJsonIdentityStoreTest {
     }
 
     private static FieldFact fact(String fieldPath, FieldExecutionStatus status, ContentDigest digest) {
+        return fact(fieldPath, status, digest, "task-1");
+    }
+
+    private static FieldFact fact(String fieldPath, FieldExecutionStatus status, ContentDigest digest, String taskId) {
         Optional<String> mapping = status == FieldExecutionStatus.MAPPED ? Optional.of("mv-1") : Optional.empty();
         Optional<String> proposed = status == FieldExecutionStatus.MAPPED ? Optional.of("ITEM.NAME") : Optional.empty();
         Optional<String> conflict = status == FieldExecutionStatus.CONFLICT ? Optional.of("cd-1") : Optional.empty();
@@ -385,7 +460,7 @@ class DevOnlyJsonIdentityStoreTest {
                 conflict,
                 proposed,
                 digest,
-                "task-1",
+                taskId,
                 MOMENT);
     }
 

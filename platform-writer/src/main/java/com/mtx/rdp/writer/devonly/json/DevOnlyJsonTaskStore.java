@@ -5,8 +5,10 @@ import com.mtx.rdp.core.contract.SnapshotContractVersionEntry;
 import com.mtx.rdp.core.exec.ExecTaskStatus;
 import com.mtx.rdp.core.payload.RawPayloadRef;
 import com.mtx.rdp.core.standardization.ContentDigest;
+import com.mtx.rdp.core.standardization.FieldExecutionStatus;
 import com.mtx.rdp.core.standardization.FieldFact;
 import com.mtx.rdp.core.standardization.NormalizationIdentity;
+import com.mtx.rdp.core.standardization.ObservationIdentity;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -15,7 +17,9 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -46,6 +50,8 @@ public final class DevOnlyJsonTaskStore {
     private String executionTaskId;
 
     private String executionWorkerId;
+
+    private final Map<ObservationIdentity, ObservationRegistration> observedRegistrations = new HashMap<>();
 
     private SubmitWritePhase submitWritePhase = SubmitWritePhase.NONE;
 
@@ -180,6 +186,7 @@ public final class DevOnlyJsonTaskStore {
             executeTransactionOpen = true;
             executionTaskId = taskId;
             executionWorkerId = workerId;
+            clearObservedRegistration();
             return new DevOnlyJsonLockResult.Locked(taskId, workerId, loaded, connectionReusable());
         } catch (SQLException exception) {
             return rollbackLock("锁定任务失败");
@@ -218,8 +225,13 @@ public final class DevOnlyJsonTaskStore {
         if (!executionWritable()) {
             return new DevOnlyJsonObservationWriteResult.DefiniteFailure("没有可写的执行事务", false);
         }
+        if (!fact.taskId().equals(executionTaskId)) {
+            return new DevOnlyJsonObservationWriteResult.DefiniteFailure("观察登记不属于当前执行任务", false);
+        }
         try {
-            return DevOnlyJsonIdentityCommands.insertObservation(connection, fact);
+            DevOnlyJsonObservationWriteResult result = DevOnlyJsonIdentityCommands.insertObservation(connection, fact);
+            rememberObservation(fact, result);
+            return result;
         } catch (DevOnlyJsonIdentityEncodingException exception) {
             return failObservation(exception.getMessage());
         } catch (SQLException exception) {
@@ -237,6 +249,12 @@ public final class DevOnlyJsonTaskStore {
         }
         if (!executionWritable()) {
             return new DevOnlyJsonNormalizationWriteResult.DefiniteFailure("没有可写的执行事务", false);
+        }
+        if (!taskId.equals(executionTaskId)) {
+            return new DevOnlyJsonNormalizationWriteResult.Rejected("标准化登记不属于当前执行任务");
+        }
+        if (!normalizationAllowed(identity.observationIdentity())) {
+            return new DevOnlyJsonNormalizationWriteResult.Rejected("当前执行事务的观察登记不允许标准化");
         }
         try {
             return DevOnlyJsonIdentityCommands.insertNormalization(connection, identity, contentDigest, taskId);
@@ -310,9 +328,11 @@ public final class DevOnlyJsonTaskStore {
         }
         if (!rollbackOrAbandon()) {
             executeTransactionOpen = false;
+            clearObservedRegistration();
             return;
         }
         executeTransactionOpen = false;
+        clearObservedRegistration();
         restoreAutoCommitAfterSuccessfulRollback();
     }
 
@@ -320,11 +340,13 @@ public final class DevOnlyJsonTaskStore {
         if (!closeAttempted && executeTransactionOpen) {
             if (rollbackOrAbandon()) {
                 executeTransactionOpen = false;
+                clearObservedRegistration();
                 if (!closeAttempted) {
                     restoreAutoCommitAfterSuccessfulRollback();
                 }
             } else {
                 executeTransactionOpen = false;
+                clearObservedRegistration();
             }
         }
         releaseConnectionPhysically();
@@ -597,6 +619,40 @@ public final class DevOnlyJsonTaskStore {
     private record Abort(String reason, boolean reusable) {
     }
 
+    private void rememberObservation(FieldFact fact, DevOnlyJsonObservationWriteResult result) {
+        ObservationWriteKind kind;
+        if (result instanceof DevOnlyJsonObservationWriteResult.Inserted) {
+            kind = ObservationWriteKind.INSERTED;
+        } else if (result instanceof DevOnlyJsonObservationWriteResult.Existing) {
+            kind = ObservationWriteKind.EXISTING;
+        } else if (result instanceof DevOnlyJsonObservationWriteResult.Conflict) {
+            kind = ObservationWriteKind.CONFLICT;
+        } else {
+            return;
+        }
+        observedRegistrations.put(fact.observationIdentity(), new ObservationRegistration(kind, fact.executionStatus()));
+    }
+
+    private boolean normalizationAllowed(ObservationIdentity identity) {
+        ObservationRegistration registration = observedRegistrations.get(identity);
+        return registration != null
+                && (registration.kind() == ObservationWriteKind.INSERTED || registration.kind() == ObservationWriteKind.EXISTING)
+                && registration.status() == FieldExecutionStatus.MAPPED;
+    }
+
+    private void clearObservedRegistration() {
+        observedRegistrations.clear();
+    }
+
+    private record ObservationRegistration(ObservationWriteKind kind, FieldExecutionStatus status) {
+    }
+
+    private enum ObservationWriteKind {
+        INSERTED,
+        EXISTING,
+        CONFLICT
+    }
+
     private boolean readyAutoCommit() {
         Boolean autoCommit = readAutoCommit();
         return autoCommit != null && autoCommit;
@@ -693,6 +749,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private DevOnlyJsonCompleteResult finishCompleteExecution() {
+        clearObservedRegistration();
         try {
             connection.commit();
         } catch (SQLException exception) {
@@ -702,6 +759,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private DevOnlyJsonCompleteResult rollbackCompleteExecution(String detail) {
+        clearObservedRegistration();
         if (!rollbackOrAbandon()) {
             executeTransactionOpen = false;
             return new DevOnlyJsonCompleteResult.CommitUnknown(detail + "，回滚失败", false);
@@ -762,6 +820,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private void releaseConnectionPhysically() {
+        clearObservedRegistration();
         abandonConnection();
     }
 
