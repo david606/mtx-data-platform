@@ -72,8 +72,11 @@ final class DevOnlyJsonReader {
         if (consume('}')) {
             return new DevOnlyJsonValue.ObjectValue(fields);
         }
-        while (index < text.length()) {
+        while (true) {
             skipWhitespace();
+            if (index >= text.length()) {
+                throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
+            }
             if (text.charAt(index) != '"') {
                 throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
             }
@@ -94,7 +97,6 @@ final class DevOnlyJsonReader {
                 throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
             }
         }
-        throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
     }
 
     private DevOnlyJsonValue readArray() {
@@ -104,7 +106,11 @@ final class DevOnlyJsonReader {
         if (consume(']')) {
             return new DevOnlyJsonValue.ArrayValue(elements);
         }
-        while (index < text.length()) {
+        while (true) {
+            skipWhitespace();
+            if (index >= text.length()) {
+                throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
+            }
             elements.add(readValue());
             skipWhitespace();
             if (consume(']')) {
@@ -114,7 +120,6 @@ final class DevOnlyJsonReader {
                 throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
             }
         }
-        throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
     }
 
     private DevOnlyJsonValue readBoolean() {
@@ -168,7 +173,11 @@ final class DevOnlyJsonReader {
             }
         }
         String literal = text.substring(start, index);
-        return new DevOnlyJsonValue.NumberValue(literal, new BigDecimal(literal));
+        try {
+            return new DevOnlyJsonValue.NumberValue(literal, new BigDecimal(literal));
+        } catch (NumberFormatException exception) {
+            throw new DevOnlyJsonException("DEV_ONLY 报文不是合法 JSON");
+        }
     }
 
     private String readString() {

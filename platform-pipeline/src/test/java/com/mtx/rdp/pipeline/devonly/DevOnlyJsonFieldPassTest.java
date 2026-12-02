@@ -150,6 +150,26 @@ class DevOnlyJsonFieldPassTest {
     }
 
     @Test
+    void trailingCommaIsRejected() {
+        assertRejectedWithoutRegistration("{\"item\":\"tea\",}");
+    }
+
+    @Test
+    void trailingCommaWithWhitespaceIsRejected() {
+        assertRejectedWithoutRegistration("{\"item\":\"tea\",   ");
+    }
+
+    @Test
+    void nestedTrailingCommaWithWhitespaceIsRejected() {
+        assertRejectedWithoutRegistration("{\"item\":{\"name\":\"tea\",   ");
+    }
+
+    @Test
+    void numberBeyondParserRangeIsRejected() {
+        assertRejectedWithoutRegistration("{\"item\":1e9999999999}");
+    }
+
+    @Test
     void illegalJsonIsRejected() {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
@@ -265,6 +285,18 @@ class DevOnlyJsonFieldPassTest {
         returned[1] = 'y';
 
         assertArrayEquals(snapshot, request.rawPayload());
+    }
+
+    private void assertRejectedWithoutRegistration(String json) {
+        InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
+
+        DevOnlyJsonFieldOutcome.Rejected rejected = assertInstanceOf(
+                DevOnlyJsonFieldOutcome.Rejected.class,
+                pass.execute(request(json, "item", List.of(ITEM)), registry));
+
+        assertEquals("DEV_ONLY 报文不是合法 JSON", rejected.reason());
+        assertTrue(registry.findObservation(observationIdentity("item")).isEmpty());
+        assertTrue(registry.findNormalization(normalizationIdentity("item")).isEmpty());
     }
 
     private static DevOnlyJsonFieldOutcome.Registered registered(DevOnlyJsonFieldOutcome outcome) {
