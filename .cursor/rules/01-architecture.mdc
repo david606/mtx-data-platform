@@ -5,7 +5,9 @@ alwaysApply: true
 
 # 架构约束
 
-V2 模块名单和依赖方向以 `docs/decisions/0002-v2-module-architecture.md` 为准。调度职责以 `docs/architecture/scheduling.md` 为准。`docs/architecture/module-plan.md` 是初始化阶段的历史规划，不再作为 V2 模块名单。
+通用工程规则在 `AGENTS.md`。本规则只保留模块、边界和调度隔离，不复制实现状态。
+
+V2 模块名单和依赖方向以 [ADR-0002](../../docs/decisions/0002-v2-module-architecture.md) 为准。调度职责以 [docs/architecture/scheduling.md](../../docs/architecture/scheduling.md) 为准。`docs/architecture/module-plan.md` 是初始化阶段的历史规划，不再作为 V2 模块名单。
 
 V2 反应器只有：
 

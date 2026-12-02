@@ -1,6 +1,7 @@
 ---
-description: 配置优先。环境、规模和策略参数放进配置，不无必要地写进 Java。
-alwaysApply: true
+description: 修改 Java 或 YAML 配置时使用。配置优先、环境隔离、敏感信息不得入库。Nacos 以 ADR-0006 和当前 POM 为准。
+globs: "**/*.{java,yml,yaml}"
+alwaysApply: false
 ---
 
 # 配置驱动
@@ -44,7 +45,9 @@ Admin 与 Worker 使用一致的配置命名。
 
 Nacos 是 [ADR-0006](../../docs/decisions/0006-nacos-config-center.md) 已接受的统一配置中心。development、test 和 production 使用 Nacos。`company` 与 `local` 只有显式打开本地回退时才用现有 YAML 独立启动。部署环境不得静默回退。
 
-不另建第二套配置中心、动态配置平台、配置注册中心、配置插件或多余的配置接口。动态刷新只允许 ADR-0006 列出的类别，并且必须有明确白名单。Nacos 依赖尚未进入类路径。接入前不得把建议版本写成已经验证。
+类路径、starter 和配置文件以当前 POM 与 application 配置为准。生产 Server 部署和正式配置是否完成，以 ADR-0006 和 [工程当前状态](../../docs/development/工程当前状态.md) 为准。
+
+不另建第二套配置中心、动态配置平台、配置注册中心、配置插件或多余的配置接口。动态刷新只允许 ADR-0006 列出的类别，并且必须有明确白名单。不要改用面向 Spring Boot 4 的 2025.1.x。
 
 ## 审查
 

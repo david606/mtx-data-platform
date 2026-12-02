@@ -1,6 +1,6 @@
 ---
-description: Git 提交说明规范。禁止 Cursor 协作者 trailer，主题使用 Conventional Commits，并写明可核对的变更细节。
-alwaysApply: true
+description: 用户明确要求提交时使用。Conventional Commits，禁止 Cursor 协作者 trailer，禁止自动 commit 或 push。
+alwaysApply: false
 ---
 
 # Git 提交

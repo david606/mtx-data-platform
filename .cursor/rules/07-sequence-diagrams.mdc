@@ -1,6 +1,6 @@
 ---
-description: 新增或调整功能时必须提供整体时序图。图不扩大实现授权。
-alwaysApply: true
+description: 新增功能、功能扩展或调整既有流程时使用。要求 Mermaid sequenceDiagram，并标新增、修改、复用、外部。图不扩大实现授权。
+alwaysApply: false
 ---
 
 # 功能时序图
