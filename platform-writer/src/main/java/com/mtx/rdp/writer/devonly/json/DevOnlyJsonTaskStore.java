@@ -4,6 +4,9 @@ import com.mtx.rdp.core.contract.ExternalContractVersion;
 import com.mtx.rdp.core.contract.SnapshotContractVersionEntry;
 import com.mtx.rdp.core.exec.ExecTaskStatus;
 import com.mtx.rdp.core.payload.RawPayloadRef;
+import com.mtx.rdp.core.standardization.ContentDigest;
+import com.mtx.rdp.core.standardization.FieldFact;
+import com.mtx.rdp.core.standardization.NormalizationIdentity;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -22,8 +25,8 @@ import java.util.Optional;
  * 2. 连接由调用方传入。本类不打开连接，也不创建连接池。
  * 3. 仅在连接处于自动提交时自管事务。连接已有未提交事务时不执行语句。
  * 4. submit 在同一事务写入任务行与两份副本。任何一步失败整笔回滚。
- * 5. lockForExecute 开启执行事务并持有行锁，complete 在同一事务提交。fail 在回滚后的独立事务记失败。
- * 6. 不写入 Observation 或 Normalization。
+ * 5. lockForExecute 开启执行事务并持有行锁。观察、标准化和 complete 在同一事务提交。
+ * 6. fail 在回滚后的独立事务记失败。回滚失败或提交结果未知时不重试，也不把 RUNNING 改回 PENDING。
  * </pre>
  */
 public final class DevOnlyJsonTaskStore {
@@ -39,6 +42,10 @@ public final class DevOnlyJsonTaskStore {
     private boolean connectionPhysicallyClosed;
 
     private boolean executeTransactionOpen;
+
+    private String executionTaskId;
+
+    private String executionWorkerId;
 
     private SubmitWritePhase submitWritePhase = SubmitWritePhase.NONE;
 
@@ -171,6 +178,8 @@ public final class DevOnlyJsonTaskStore {
                 return rollbackLock("任务不存在或不是该执行者的 RUNNING 任务");
             }
             executeTransactionOpen = true;
+            executionTaskId = taskId;
+            executionWorkerId = workerId;
             return new DevOnlyJsonLockResult.Locked(taskId, workerId, loaded, connectionReusable());
         } catch (SQLException exception) {
             return rollbackLock("锁定任务失败");
@@ -199,6 +208,42 @@ public final class DevOnlyJsonTaskStore {
         } catch (SQLException exception) {
             executeTransactionOpen = false;
             return rollbackCompleteExecution("完成更新失败");
+        }
+    }
+
+    public DevOnlyJsonObservationWriteResult registerObservation(FieldFact fact) {
+        if (fact == null) {
+            throw new IllegalArgumentException("字段事实不能为空");
+        }
+        if (!executionWritable()) {
+            return new DevOnlyJsonObservationWriteResult.DefiniteFailure("没有可写的执行事务", false);
+        }
+        try {
+            return DevOnlyJsonIdentityCommands.insertObservation(connection, fact);
+        } catch (DevOnlyJsonIdentityEncodingException exception) {
+            return failObservation(exception.getMessage());
+        } catch (SQLException exception) {
+            return failObservation("观察登记失败");
+        }
+    }
+
+    public DevOnlyJsonNormalizationWriteResult registerNormalization(
+            NormalizationIdentity identity, ContentDigest contentDigest, String taskId) {
+        if (identity == null || contentDigest == null) {
+            throw new IllegalArgumentException("标准化登记参数不能为空");
+        }
+        if (taskId == null || taskId.isBlank()) {
+            throw new IllegalArgumentException("标准化登记缺少 taskId");
+        }
+        if (!executionWritable()) {
+            return new DevOnlyJsonNormalizationWriteResult.DefiniteFailure("没有可写的执行事务", false);
+        }
+        try {
+            return DevOnlyJsonIdentityCommands.insertNormalization(connection, identity, contentDigest, taskId);
+        } catch (DevOnlyJsonIdentityEncodingException exception) {
+            return failNormalization(exception.getMessage());
+        } catch (SQLException exception) {
+            return failNormalization("标准化登记失败");
         }
     }
 
@@ -519,6 +564,37 @@ public final class DevOnlyJsonTaskStore {
             binder.bind(statement);
             return statement.executeUpdate();
         }
+    }
+
+    private boolean executionWritable() {
+        return executeTransactionOpen && !closed && !closeAttempted;
+    }
+
+    private DevOnlyJsonObservationWriteResult failObservation(String detail) {
+        Abort abort = abortExecution(detail);
+        return new DevOnlyJsonObservationWriteResult.DefiniteFailure(abort.reason(), abort.reusable());
+    }
+
+    private DevOnlyJsonNormalizationWriteResult failNormalization(String detail) {
+        Abort abort = abortExecution(detail);
+        return new DevOnlyJsonNormalizationWriteResult.DefiniteFailure(abort.reason(), abort.reusable());
+    }
+
+    private Abort abortExecution(String detail) {
+        String taskId = executionTaskId;
+        String workerId = executionWorkerId;
+        DevOnlyJsonCompleteResult rolled = rollbackCompleteExecution(detail);
+        if (rolled instanceof DevOnlyJsonCompleteResult.CommitUnknown unknown) {
+            return new Abort(unknown.reason(), false);
+        }
+        if (rolled instanceof DevOnlyJsonCompleteResult.DefiniteFailure failure && failure.connectionReusable()) {
+            fail(taskId, workerId, detail, Instant.now());
+            return new Abort(detail, true);
+        }
+        return new Abort(detail, false);
+    }
+
+    private record Abort(String reason, boolean reusable) {
     }
 
     private boolean readyAutoCommit() {
