@@ -1,5 +1,6 @@
 package com.mtx.rdp.pipeline.devonly;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -89,6 +90,29 @@ class DevOnlyCanonicalRegistrationTest {
     }
 
     @Test
+    void requestKeepsPayloadWhenCallerMutatesInput() {
+        byte[] input = "88.50".getBytes(StandardCharsets.UTF_8);
+        DevOnlyRegistrationRequest request = request(input, FieldExecutionStatus.MAPPED, "task-1");
+        byte[] captured = request.rawPayload();
+
+        input[0] = '9';
+
+        assertArrayEquals(captured, request.rawPayload());
+    }
+
+    @Test
+    void requestKeepsPayloadWhenCallerMutatesReturnedBytes() {
+        DevOnlyRegistrationRequest request = request(
+                "88.50".getBytes(StandardCharsets.UTF_8), FieldExecutionStatus.MAPPED, "task-1");
+        byte[] returned = request.rawPayload();
+        byte[] captured = request.rawPayload();
+
+        returned[0] = '9';
+
+        assertArrayEquals(captured, request.rawPayload());
+    }
+
+    @Test
     void unmappedPayloadDoesNotRegisterNormalization() {
         InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
 
@@ -113,6 +137,10 @@ class DevOnlyCanonicalRegistrationTest {
     }
 
     private static DevOnlyRegistrationRequest request(String payload, FieldExecutionStatus status, String taskId) {
+        return request(payload.getBytes(StandardCharsets.UTF_8), status, taskId);
+    }
+
+    private static DevOnlyRegistrationRequest request(byte[] payload, FieldExecutionStatus status, String taskId) {
         boolean mapped = status == FieldExecutionStatus.MAPPED;
         return new DevOnlyRegistrationRequest(
                 true,
@@ -120,7 +148,7 @@ class DevOnlyCanonicalRegistrationTest {
                 "snap-1",
                 InternalContractVersionId.of("cv-1"),
                 "/orderAmount",
-                payload.getBytes(StandardCharsets.UTF_8),
+                payload,
                 status,
                 mapped ? Optional.of("mv-1") : Optional.empty(),
                 Optional.empty(),

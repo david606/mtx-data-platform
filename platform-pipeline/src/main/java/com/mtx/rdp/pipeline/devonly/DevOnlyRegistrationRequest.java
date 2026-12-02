@@ -36,4 +36,12 @@ public record DevOnlyRegistrationRequest(
             throw new IllegalArgumentException("夹具分类的可选字段不能用 null 表示缺失");
         }
     }
+
+    /**
+     * 返回报文字节的副本。调用方修改返回值不会改写请求内部报文。
+     */
+    @Override
+    public byte[] rawPayload() {
+        return rawPayload == null ? null : rawPayload.clone();
+    }
 }
