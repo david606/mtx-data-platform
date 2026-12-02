@@ -12,6 +12,7 @@
 | [deployment](deployment/) | 部署拓扑与发布步骤 | 尚无已确认部署方案 |
 | [operations](operations/) | 运行、告警和排障 | 尚无已确认运行手册 |
 | [decisions](decisions/) | 架构与技术基线决策 | 已记录版本锁定和 [Nacos 配置中心](decisions/0006-nacos-config-center.md) |
+| [knowledge](knowledge/) | 工程整体认知、数据流、任务生命周期、存储与数仓、异常恢复、术语词典和餐饮业务实例 | 已写入 [00-工程只读调查清单](knowledge/00-工程只读调查清单.md) 至 [08-餐饮业务端到端实例](knowledge/08-餐饮业务端到端实例.md)，索引见 [README](knowledge/README.md) |
 
 ## AI 协作上下文
 
