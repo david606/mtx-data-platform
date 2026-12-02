@@ -46,17 +46,28 @@ Redis 与 Flyway 未决策，不得默认引入。来源：ADR-0002「尚未决�
 9. `app-admin`
 10. `app-worker`
 
+ADR-0002 的范围是模块边界，不是各模块的业务清单。下表只记录该 ADR 和它指向的 [scheduling.md](../../architecture/scheduling.md) 里已经写明的句子。`scheduling.md` 写明目标职责尚未实现的，不写成已实现。该文「到期接管」段写明不是已接受 ADR，不写入职责。
+
+| 模块 | 核心职责 | 不承担的职责或依赖边界 | 权威来源 |
+| --- | --- | --- | --- |
+| `platform-common` | 职责待补充 | 不允许依赖其他内部模块。不从已删除的 `rdp-common` 复制 `Platform` 标识常量 | ADR-0002 依赖矩阵；「旧模块清理」 |
+| `platform-core` | 通过抽象定义能力边界 | 不依赖 Spring、Kafka、JDBC、MyBatis、Quartz 或 Redis 的具体实现。只允许依赖 `platform-common`。将来的调度适配只能通过这里的抽象协作 | ADR-0002「决策约束」与依赖矩阵；scheduling.md「Quartz」 |
+| `platform-messaging` | 职责待补充 | 只允许依赖 `platform-common`、`platform-core` | ADR-0002 依赖矩阵 |
+| `platform-connector` | 职责待补充 | 只允许依赖 `platform-common`、`platform-core`。调度 API 不得进入本模块 | ADR-0002 依赖矩阵；「后果」 |
+| `platform-transform` | 职责待补充 | 只允许依赖 `platform-common`、`platform-core`。调度 API 不得进入本模块 | ADR-0002 依赖矩阵；「后果」 |
+| `platform-quality` | 职责待补充 | 只允许依赖 `platform-common`、`platform-core` | ADR-0002 依赖矩阵 |
+| `platform-writer` | 职责待补充 | 只允许依赖 `platform-common`、`platform-core`。调度 API 不得进入本模块 | ADR-0002 依赖矩阵；「后果」 |
+| `platform-pipeline` | 目标职责，scheduling.md 写明尚未实现：流程定义、节点组织、执行上下文、转换与质量检查的编排、写入的编排、执行状态和结果 | 只允许依赖 `platform-common`、`platform-core`。不依赖 Connector、Transform、Quality、Writer 的实现，也不依赖 Quartz 或 DolphinScheduler。Quartz 不负责这条 Pipeline | ADR-0002「决策约束」；scheduling.md「自研 Pipeline」「Quartz」 |
+| `app-admin` | 职责待补充。已写明的入口类是 `com.mtx.rdp.admin.AdminApplication` | 与 Worker 独立部署，互不依赖。不在业务类里直接创建 Quartz `Scheduler` | ADR-0002「决策约束」「旧模块清理」；scheduling.md「演进」 |
+| `app-worker` | 负责执行能力装配。已写明的入口类是 `com.mtx.rdp.worker.WorkerApplication` | 与 Admin 独立部署，互不依赖。允许依赖矩阵中列出的内部模块。不在业务类里直接创建 Quartz `Scheduler` | ADR-0002「决策约束」、依赖矩阵、「旧模块清理」；scheduling.md「演进」 |
+
+跨模块约束：
+
 | 约束 | 来源 |
 | --- | --- |
 | 不增加第 11 个模块。不恢复 `rdp-common`、`rdp-server`，也不把它们改名后加入聚合 | ADR-0002「决策内容」「决策约束」「旧模块清理」 |
-| `platform-common` 无内部模块依赖 | ADR-0002 依赖矩阵 |
-| Core 通过抽象定义边界，不依赖 Spring、Kafka、JDBC、MyBatis、Quartz 或 Redis 的具体实现。只允许依赖 `platform-common` | ADR-0002「决策约束」与矩阵。`platform-core/pom.xml` 的 `bannedDependencies` 是当前构建排除 |
-| Pipeline 只依赖 `platform-common` 与 `platform-core`。不依赖 Connector、Transform、Quality、Writer 的实现，也不依赖 Quartz 或 DolphinScheduler | ADR-0002「决策约束」。`platform-pipeline/pom.xml` 与该矩阵一致 |
-| Worker 负责执行能力装配。Admin 与 Worker 独立部署，互不依赖 | ADR-0002「决策约束」与矩阵。两个应用 POM 都没有依赖对方 |
-| 调度 API 不得进入 Pipeline、Connector、Transform、Writer。同一任务不得由 Quartz 和 DolphinScheduler 重复触发 | ADR-0002「后果」。[scheduling.md](../../architecture/scheduling.md) 复述边界，并写明当前没有调度实现 |
+| 同一任务不得由 Quartz 和 DolphinScheduler 重复触发。当前没有调度实现 | ADR-0002「后果」；scheduling.md 开篇 |
 | `docs/architecture/module-plan.md` 不再作为 V2 模块名单 | [.cursor/rules/01-architecture.mdc](../../../.cursor/rules/01-architecture.mdc) |
-
-`scheduling.md` 里 Worker 装配数据库实现的段落写明不是已接受 ADR。那一段不进入本基线。
 
 ## 4. 已确认的架构约束
 
@@ -111,19 +122,23 @@ Redis 与 Flyway 未决策，不得默认引入。来源：ADR-0002「尚未决�
 
 ## 8. 权威来源与冲突处理
 
-优先级：
+不设一条适用于所有问题的线性优先级。先判断问题属于哪一类事实，再打开该类的来源。
 
-1. 状态为已接受的 ADR。
-2. `docs/architecture/` 中要求遵守的边界。模块名单以 ADR-0002 为准。
-3. 当前模块 POM 里的实际依赖声明。
-4. [工程当前状态](../工程当前状态.md) 里的阶段事实。
-5. 本文件、`AGENTS.md` 和 `.cursor/rules/`。它们是导航或工具规则，不能覆盖 ADR。
+| 事实类型 | 权威来源 |
+| --- | --- |
+| 已接受的架构决策 | 对应 ADR 正文 |
+| 当前模块依赖声明 | 对应模块 POM |
+| 当前工程实现状态、测试状态 | [工程当前状态](../工程当前状态.md)，以及可核对的命令输出、提交说明或验收记录 |
+| Agent 协作和执行纪律 | [AGENTS.md](../../../AGENTS.md) 与适用的 `.cursor/rules/` |
+| 稳定约束摘要和导航 | 本文件。它不能覆盖上表中的来源 |
 
-处理：
+同时成立的边界：
 
-- 本文件与 ADR 冲突：停止使用冲突句，打开 ADR 原文，再修正本文件。
-- ADR 的现状句与当前 POM 冲突：标为待核实，不在本文件里选边，不改 ADR。
-- 工具规则与 ADR 冲突：按 AGENTS.md 第 2 节报告，不改 ADR 来消除冲突。
+- ADR 接受一项决策，不表示当前代码已经实现、已经测试或已经获准写入。
+- 模块 POM 里的依赖声明不能自动推翻 ADR 的架构约束。
+- 仓库里已经有某项代码，不表示该项能力已经获得架构批准。
+- ADR 里的历史现状句与当前 POM 不一致时，标为待核实，不改 ADR，也不由本文件选边。
+- 两类事实冲突时，先写明问题属于哪一类、涉及的文件和两边原文，然后停止受影响的改动。不自行裁决。
 
 ## 9. 待核实
 
