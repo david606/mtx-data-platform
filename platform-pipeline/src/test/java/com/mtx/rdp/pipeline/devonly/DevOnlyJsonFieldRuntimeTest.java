@@ -39,19 +39,119 @@ class DevOnlyJsonFieldRuntimeTest {
             "item", "ITEM.NAME", "mv-1", true);
 
     @Test
+    void registerLegalSnapshot() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+
+        DevOnlyJsonFieldRuntime.SnapshotRegisterResult.Registered registered = assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SnapshotRegisterResult.Registered.class,
+                runtime.registerSnapshot(snapshot("snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM))));
+
+        DevOnlyFixedSnapshot stored = runtime.findSnapshot("snap-1").orElseThrow();
+        assertEquals("snap-1", registered.snapshotId());
+        assertEquals("rev-1", registered.snapshotRevision());
+        assertEquals(DevOnlySnapshotStatus.REGISTERED, stored.status());
+        assertEquals(List.of(ITEM), stored.fieldMappings());
+        assertEquals("cv-1", stored.entries().getFirst().contractVersionId());
+    }
+
+    @Test
+    void publishSnapshot() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        runtime.registerSnapshot(snapshot("snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM)));
+
+        DevOnlyJsonFieldRuntime.SnapshotPublishResult.Published published = assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SnapshotPublishResult.Published.class,
+                runtime.publishSnapshot("snap-1"));
+
+        DevOnlyFixedSnapshot stored = runtime.findSnapshot("snap-1").orElseThrow();
+        assertEquals("rev-1", published.snapshotRevision());
+        assertEquals(DevOnlySnapshotStatus.PUBLISHED, stored.status());
+        assertEquals(List.of(ITEM), stored.fieldMappings());
+        DevOnlyJsonFieldRuntime.SnapshotPublishResult.Published again = assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SnapshotPublishResult.Published.class,
+                runtime.publishSnapshot("snap-1"));
+        assertEquals("rev-1", again.snapshotRevision());
+        assertEquals(List.of(ITEM), runtime.findSnapshot("snap-1").orElseThrow().fieldMappings());
+    }
+
+    @Test
+    void unpublishedSnapshotCannotSubmit() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        runtime.registerSnapshot(snapshot("snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM)));
+
+        DevOnlyJsonFieldRuntime.SubmitResult.Rejected rejected = assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SubmitResult.Rejected.class,
+                runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1")));
+
+        assertEquals("只能选择已发布快照", rejected.reason());
+        assertTrue(runtime.find("task-1").isEmpty());
+    }
+
+    @Test
+    void sameSnapshotIdCannotReplacePublished() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        DevOnlyFieldMapping other = new DevOnlyFieldMapping("item", "ITEM.OTHER", "mv-9", true);
+
+        DevOnlyJsonFieldRuntime.SnapshotRegisterResult.Rejected rejected = assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SnapshotRegisterResult.Rejected.class,
+                runtime.registerSnapshot(snapshot("snap-1", "rev-2", List.of(entry("snap-1", "cv-2")), List.of(other))));
+
+        assertEquals("相同 snapshotId 不能覆盖已有快照", rejected.reason());
+        DevOnlyFixedSnapshot stored = runtime.findSnapshot("snap-1").orElseThrow();
+        assertEquals("rev-1", stored.snapshotRevision());
+        assertEquals(List.of(ITEM), stored.fieldMappings());
+        assertEquals("cv-1", stored.entries().getFirst().contractVersionId());
+    }
+
+    @Test
+    void registrationCopiesCallerCollections() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        List<SnapshotContractVersionEntry> entries = new ArrayList<>();
+        entries.add(entry("snap-1", "cv-1"));
+        List<DevOnlyFieldMapping> mappings = new ArrayList<>();
+        mappings.add(ITEM);
+        runtime.registerSnapshot(snapshot("snap-1", "rev-1", entries, mappings));
+        entries.clear();
+        mappings.add(new DevOnlyFieldMapping("item", "ITEM.OTHER", "mv-9", true));
+
+        DevOnlyFixedSnapshot stored = runtime.findSnapshot("snap-1").orElseThrow();
+
+        assertEquals(1, stored.entries().size());
+        assertEquals("cv-1", stored.entries().getFirst().contractVersionId());
+        assertEquals(List.of(ITEM), stored.fieldMappings());
+    }
+
+    @Test
+    void queryResultCannotMutateSnapshot() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        runtime.registerSnapshot(snapshot("snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM)));
+        DevOnlyFixedSnapshot queried = runtime.findSnapshot("snap-1").orElseThrow();
+
+        assertThrows(UnsupportedOperationException.class, () -> queried.fieldMappings().add(
+                new DevOnlyFieldMapping("item", "ITEM.OTHER", "mv-9", false)));
+        assertThrows(UnsupportedOperationException.class, () -> queried.entries().clear());
+        assertEquals(List.of(ITEM), runtime.findSnapshot("snap-1").orElseThrow().fieldMappings());
+    }
+
+    @Test
     void submitClaimAndExecuteMapsField() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        DevOnlyJsonFieldRequest request = request("{\"item\":\"tea\"}", "task-1", List.of(ITEM));
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
 
-        assertInstanceOf(DevOnlyJsonFieldRuntime.SubmitResult.Accepted.class, runtime.submit(request, uniqueSnapshot()));
-        assertEquals(ExecTaskStatus.PENDING, runtime.find("task-1").orElseThrow().status());
-        assertTrue(runtime.find("task-1").orElseThrow().observationResult().isEmpty());
+        assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SubmitResult.Accepted.class,
+                runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1")));
+        DevOnlyJsonFieldTaskView pending = runtime.find("task-1").orElseThrow();
+        assertEquals(ExecTaskStatus.PENDING, pending.status());
+        assertEquals("snap-1", pending.snapshotId());
+        assertEquals("rev-1", pending.snapshotRevision());
+        assertTrue(pending.observationResult().isEmpty());
 
         DevOnlyJsonFieldRuntime.ClaimResult.Claimed claimed =
                 assertInstanceOf(DevOnlyJsonFieldRuntime.ClaimResult.Claimed.class, runtime.claim("worker-1"));
         assertEquals("task-1", claimed.taskId());
         assertEquals(ExecTaskStatus.RUNNING, runtime.find("task-1").orElseThrow().status());
-        assertTrue(runtime.find("task-1").orElseThrow().observationResult().isEmpty());
 
         DevOnlyJsonFieldTaskView completed = runtime.execute("task-1", "worker-1");
 
@@ -59,22 +159,74 @@ class DevOnlyJsonFieldRuntimeTest {
         assertEquals(Optional.of(Presence.OTHER_TEXT), completed.presence());
         assertEquals(Optional.of(FieldExecutionStatus.MAPPED), completed.fieldExecutionStatus());
         assertEquals(Optional.of("Accepted"), completed.observationResult());
-        assertEquals(
-                "cv-1",
-                runtime.registry().findObservation(observationIdentity()).orElseThrow()
-                        .observationIdentity().contractVersionId().value());
+        assertEquals("cv-1", runtime.registry().findObservation(observationIdentity("snap-1")).orElseThrow()
+                .observationIdentity().contractVersionId().value());
         assertEquals(Optional.of("Accepted"), completed.normalizationResult());
         assertTrue(completed.devOnlyPassthroughValue());
+        assertEquals("rev-1", completed.snapshotRevision());
         assertEquals(completed, runtime.find("task-1").orElseThrow());
+    }
+
+    @Test
+    void mappingsComeFromSnapshot() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime((request, registry) -> {
+            assertEquals(List.of(ITEM), request.mappings());
+            assertEquals("cv-1", request.contractVersionId().value());
+            return new DevOnlyJsonFieldPass().execute(request, registry);
+        });
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
+        runtime.claim("worker-1");
+
+        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
+
+        assertEquals(Optional.of(FieldExecutionStatus.MAPPED), view.fieldExecutionStatus());
+    }
+
+    @Test
+    void differentSnapshotsUseTheirOwnMappings() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        publish(runtime, "snap-2", "rev-2", List.of(entry("snap-2", "cv-2")), List.of());
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-2", "snap-2"));
+        runtime.claim("worker-1");
+        runtime.claim("worker-1");
+
+        DevOnlyJsonFieldTaskView mapped = runtime.execute("task-1", "worker-1");
+        DevOnlyJsonFieldTaskView unmapped = runtime.execute("task-2", "worker-1");
+
+        assertEquals(Optional.of(FieldExecutionStatus.MAPPED), mapped.fieldExecutionStatus());
+        assertEquals("rev-1", mapped.snapshotRevision());
+        assertEquals(Optional.of(FieldExecutionStatus.UNMAPPED), unmapped.fieldExecutionStatus());
+        assertEquals("snap-2", unmapped.snapshotId());
+        assertEquals("rev-2", unmapped.snapshotRevision());
+        assertTrue(runtime.registry().findObservation(observationIdentity("snap-2")).isPresent());
+    }
+
+    @Test
+    void laterSnapshotDoesNotChangeSubmittedTask() {
+        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
+        publish(runtime, "snap-2", "rev-2", List.of(entry("snap-2", "cv-9")), List.of());
+        runtime.claim("worker-1");
+
+        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
+
+        assertEquals(Optional.of(FieldExecutionStatus.MAPPED), view.fieldExecutionStatus());
+        assertEquals("snap-1", view.snapshotId());
+        assertEquals("rev-1", view.snapshotRevision());
+        assertEquals("cv-1", runtime.registry().findObservation(observationIdentity("snap-1")).orElseThrow()
+                .observationIdentity().contractVersionId().value());
     }
 
     @Test
     void unmappedFieldDoesNotNormalize() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of()), uniqueSnapshot());
-        runtime.claim("worker-1");
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of());
 
-        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
+        DevOnlyJsonFieldTaskView view = run(runtime, "task-1", "{\"item\":\"tea\"}");
 
         assertEquals(ExecTaskStatus.SUCCEEDED, view.status());
         assertEquals(Optional.of(FieldExecutionStatus.UNMAPPED), view.fieldExecutionStatus());
@@ -87,10 +239,9 @@ class DevOnlyJsonFieldRuntimeTest {
     void mappingConflictDoesNotNormalize() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
         DevOnlyFieldMapping other = new DevOnlyFieldMapping("item", "ITEM.OTHER", "mv-9", true);
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM, other)), uniqueSnapshot());
-        runtime.claim("worker-1");
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM, other));
 
-        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
+        DevOnlyJsonFieldTaskView view = run(runtime, "task-1", "{\"item\":\"tea\"}");
 
         assertEquals(ExecTaskStatus.SUCCEEDED, view.status());
         assertEquals(Optional.of(FieldExecutionStatus.CONFLICT), view.fieldExecutionStatus());
@@ -100,10 +251,9 @@ class DevOnlyJsonFieldRuntimeTest {
     @Test
     void illegalJsonIsRejectedWithoutFailingTheTask() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        runtime.submit(request("{", "task-1", List.of(ITEM)), uniqueSnapshot());
-        runtime.claim("worker-1");
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
 
-        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
+        DevOnlyJsonFieldTaskView view = run(runtime, "task-1", "{");
 
         assertEquals(ExecTaskStatus.SUCCEEDED, view.status());
         assertEquals(Optional.of("REJECTED"), view.extractionStatus());
@@ -115,9 +265,10 @@ class DevOnlyJsonFieldRuntimeTest {
     @Test
     void observationConflictKeepsFirstNormalization() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        run(runtime, request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)));
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        run(runtime, "task-1", "{\"item\":\"tea\"}");
 
-        DevOnlyJsonFieldTaskView conflict = run(runtime, request("{\"item\":\"coffee\"}", "task-2", List.of(ITEM)));
+        DevOnlyJsonFieldTaskView conflict = run(runtime, "task-2", "{\"item\":\"coffee\"}");
 
         assertEquals(ExecTaskStatus.SUCCEEDED, conflict.status());
         assertEquals(Optional.of("Conflict"), conflict.observationResult());
@@ -130,12 +281,14 @@ class DevOnlyJsonFieldRuntimeTest {
     @Test
     void sameIdentityRetryIsExisting() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        run(runtime, request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)));
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        run(runtime, "task-1", "{\"item\":\"tea\"}");
 
-        DevOnlyJsonFieldTaskView retry = run(runtime, request("{\"item\":\"tea\"}", "task-2", List.of(ITEM)));
+        DevOnlyJsonFieldTaskView retry = run(runtime, "task-2", "{\"item\":\"tea\"}");
 
         assertEquals(Optional.of("Existing"), retry.observationResult());
         assertEquals(Optional.of("Existing"), retry.normalizationResult());
+        assertEquals("rev-1", retry.snapshotRevision());
     }
 
     @Test
@@ -143,7 +296,8 @@ class DevOnlyJsonFieldRuntimeTest {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime((request, registry) -> {
             throw new IllegalStateException("字段处理中断");
         });
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), uniqueSnapshot());
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
         runtime.claim("worker-1");
 
         DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
@@ -151,25 +305,26 @@ class DevOnlyJsonFieldRuntimeTest {
         assertEquals(ExecTaskStatus.FAILED, view.status());
         assertEquals(Optional.of("字段处理中断"), view.failureReason());
         assertTrue(view.observationResult().isEmpty());
+        assertEquals("rev-1", view.snapshotRevision());
         assertFalse(ExecTaskStatus.FAILED.canMoveTo(ExecTaskStatus.RUNNING));
     }
 
     @Test
     void nonDevOnlyRequestCannotEnter() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        DevOnlyJsonFieldRequest request = new DevOnlyJsonFieldRequest(
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        DevOnlyJsonTaskSubmission submission = new DevOnlyJsonTaskSubmission(
                 false,
                 "{\"item\":\"tea\"}".getBytes(StandardCharsets.UTF_8),
                 RAW_REF,
                 "snap-1",
-                InternalContractVersionId.of("caller-supplied"),
                 "item",
-                List.of(ITEM),
                 "task-1",
                 OBSERVED_AT);
 
-        DevOnlyJsonFieldRuntime.SubmitResult.Rejected rejected =
-                assertInstanceOf(DevOnlyJsonFieldRuntime.SubmitResult.Rejected.class, runtime.submit(request, uniqueSnapshot()));
+        DevOnlyJsonFieldRuntime.SubmitResult.Rejected rejected = assertInstanceOf(
+                DevOnlyJsonFieldRuntime.SubmitResult.Rejected.class,
+                runtime.submit(submission));
 
         assertEquals("只允许 DEV_ONLY 请求", rejected.reason());
         assertTrue(runtime.find("task-1").isEmpty());
@@ -177,23 +332,12 @@ class DevOnlyJsonFieldRuntimeTest {
     }
 
     @Test
-    void missingSnapshotIsRejectedBeforeClaim() {
-        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-
-        DevOnlyJsonFieldRuntime.SubmitResult.Rejected rejected = assertInstanceOf(
-                DevOnlyJsonFieldRuntime.SubmitResult.Rejected.class,
-                runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), null));
-
-        assertEquals("缺少已固定快照", rejected.reason());
-        assertTrue(runtime.find("task-1").isEmpty());
-    }
-
-    @Test
     void zeroCandidatesStayUnresolved() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime((request, registry) -> {
             throw new AssertionError("未解析版本不能提取");
         });
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), snapshot(List.of()));
+        publish(runtime, "snap-1", "rev-1", List.of(), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
         runtime.claim("worker-1");
 
         DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
@@ -202,7 +346,8 @@ class DevOnlyJsonFieldRuntimeTest {
         assertEquals(Optional.of("UNRESOLVED"), view.extractionStatus());
         assertEquals(Optional.of(ContractVersionUniquenessResult.CONTRACT_VERSION_UNRESOLVED), view.rejectionReason());
         assertTrue(view.fieldExecutionStatus().isEmpty());
-        assertTrue(runtime.registry().findObservation(observationIdentity()).isEmpty());
+        assertEquals("rev-1", view.snapshotRevision());
+        assertTrue(runtime.registry().findObservation(observationIdentity("snap-1")).isEmpty());
     }
 
     @Test
@@ -210,40 +355,27 @@ class DevOnlyJsonFieldRuntimeTest {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime((request, registry) -> {
             throw new AssertionError("多个修订不能提取");
         });
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), snapshot(List.of(entry("cv-1"), entry("cv-2"))));
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1"), entry("snap-1", "cv-2")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
         runtime.claim("worker-1");
 
         DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
 
         assertEquals(Optional.of("UNRESOLVED"), view.extractionStatus());
-        assertTrue(runtime.registry().findObservation(observationIdentity()).isEmpty());
-    }
-
-    @Test
-    void fixedSnapshotIgnoresEntriesAddedAfterSubmit() {
-        DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        List<SnapshotContractVersionEntry> entries = new ArrayList<>();
-        entries.add(entry("cv-1"));
-        DevOnlyFixedSnapshot snapshot = new DevOnlyFixedSnapshot("snap-1", family(), external(), entries);
-        entries.add(entry("cv-2"));
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), snapshot);
-        runtime.claim("worker-1");
-
-        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
-
-        assertEquals(ExecTaskStatus.SUCCEEDED, view.status());
-        assertEquals(Optional.of("Accepted"), view.observationResult());
+        assertTrue(view.fieldExecutionStatus().isEmpty());
+        assertTrue(runtime.registry().findObservation(observationIdentity("snap-1")).isEmpty());
     }
 
     @Test
     void differentWorkerCannotExecute() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), uniqueSnapshot());
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
         runtime.claim("worker-1");
 
         assertThrows(IllegalStateException.class, () -> runtime.execute("task-1", "worker-2"));
         assertEquals(ExecTaskStatus.RUNNING, runtime.find("task-1").orElseThrow().status());
-        assertTrue(runtime.registry().findObservation(observationIdentity()).isEmpty());
+        assertTrue(runtime.registry().findObservation(observationIdentity("snap-1")).isEmpty());
     }
 
     @Test
@@ -252,69 +384,84 @@ class DevOnlyJsonFieldRuntimeTest {
             new DevOnlyJsonFieldPass().execute(request, registry);
             throw new IllegalStateException("登记后失败");
         });
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), uniqueSnapshot());
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
         runtime.claim("worker-1");
 
         DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
 
         assertEquals(ExecTaskStatus.FAILED, view.status());
         assertTrue(view.observationResult().isEmpty());
-        assertTrue(runtime.registry().findObservation(observationIdentity()).isPresent());
+        assertTrue(runtime.registry().findObservation(observationIdentity("snap-1")).isPresent());
     }
 
     @Test
     void objectFieldIsVisibleAsNotScalar() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        runtime.submit(request("{\"item\":{\"nested\":1}}", "task-1", List.of(ITEM)), uniqueSnapshot());
-        runtime.claim("worker-1");
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
 
-        DevOnlyJsonFieldTaskView view = runtime.execute("task-1", "worker-1");
+        DevOnlyJsonFieldTaskView view = run(runtime, "task-1", "{\"item\":{\"nested\":1}}");
 
         assertEquals(ExecTaskStatus.SUCCEEDED, view.status());
         assertEquals(Optional.of("OBJECT"), view.extractionStatus());
         assertTrue(view.rejectionReason().isEmpty());
-        assertTrue(runtime.registry().findObservation(observationIdentity()).isEmpty());
+        assertTrue(runtime.registry().findObservation(observationIdentity("snap-1")).isEmpty());
     }
 
     @Test
     void pendingTaskCannotExecute() {
         DevOnlyJsonFieldRuntime runtime = new DevOnlyJsonFieldRuntime();
-        runtime.submit(request("{\"item\":\"tea\"}", "task-1", List.of(ITEM)), uniqueSnapshot());
+        publish(runtime, "snap-1", "rev-1", List.of(entry("snap-1", "cv-1")), List.of(ITEM));
+        runtime.submit(submission("{\"item\":\"tea\"}", "task-1", "snap-1"));
 
         assertThrows(IllegalStateException.class, () -> runtime.execute("task-1", "worker-1"));
         assertEquals(ExecTaskStatus.PENDING, runtime.find("task-1").orElseThrow().status());
     }
 
-    private static DevOnlyJsonFieldTaskView run(DevOnlyJsonFieldRuntime runtime, DevOnlyJsonFieldRequest request) {
-        runtime.submit(request, uniqueSnapshot());
-        runtime.claim("worker-1");
-        return runtime.execute(request.taskId(), "worker-1");
+    private static void publish(
+            DevOnlyJsonFieldRuntime runtime,
+            String snapshotId,
+            String snapshotRevision,
+            List<SnapshotContractVersionEntry> entries,
+            List<DevOnlyFieldMapping> mappings) {
+        runtime.registerSnapshot(snapshot(snapshotId, snapshotRevision, entries, mappings));
+        runtime.publishSnapshot(snapshotId);
     }
 
-    private static DevOnlyJsonFieldRequest request(
-            String json, String taskId, List<DevOnlyFieldMapping> mappings) {
-        return new DevOnlyJsonFieldRequest(
+    private static DevOnlyJsonFieldTaskView run(DevOnlyJsonFieldRuntime runtime, String taskId, String json) {
+        runtime.submit(submission(json, taskId, "snap-1"));
+        runtime.claim("worker-1");
+        return runtime.execute(taskId, "worker-1");
+    }
+
+    private static DevOnlyJsonTaskSubmission submission(String json, String taskId, String snapshotId) {
+        return new DevOnlyJsonTaskSubmission(
                 true,
                 json.getBytes(StandardCharsets.UTF_8),
                 RAW_REF,
-                "snap-1",
-                InternalContractVersionId.of("caller-supplied"),
+                snapshotId,
                 "item",
-                mappings,
                 taskId,
                 OBSERVED_AT);
     }
 
-    private static DevOnlyFixedSnapshot uniqueSnapshot() {
-        return snapshot(List.of(entry("cv-1")));
+    private static DevOnlyFixedSnapshot snapshot(
+            String snapshotId,
+            String snapshotRevision,
+            List<SnapshotContractVersionEntry> entries,
+            List<DevOnlyFieldMapping> mappings) {
+        return new DevOnlyFixedSnapshot(
+                snapshotId,
+                family(),
+                external(),
+                entries,
+                mappings,
+                DevOnlySnapshotStatus.REGISTERED,
+                snapshotRevision);
     }
 
-    private static DevOnlyFixedSnapshot snapshot(List<SnapshotContractVersionEntry> entries) {
-        return new DevOnlyFixedSnapshot("snap-1", family(), external(), entries);
-    }
-
-    private static SnapshotContractVersionEntry entry(String contractVersionId) {
-        return new SnapshotContractVersionEntry("snap-1", contractVersionId, family(), external());
+    private static SnapshotContractVersionEntry entry(String snapshotId, String contractVersionId) {
+        return new SnapshotContractVersionEntry(snapshotId, contractVersionId, family(), external());
     }
 
     private static ContractFamilyId family() {
@@ -325,13 +472,15 @@ class DevOnlyJsonFieldRuntimeTest {
         return ExternalContractVersion.declared("dev-only-v1");
     }
 
-    private static ObservationIdentity observationIdentity() {
-        return new ObservationIdentity(RAW_REF, "snap-1", InternalContractVersionId.of("cv-1"), "item");
+    private static ObservationIdentity observationIdentity(String snapshotId) {
+        String contractVersionId = "snap-2".equals(snapshotId) ? "cv-2" : "cv-1";
+        return new ObservationIdentity(
+                RAW_REF, snapshotId, InternalContractVersionId.of(contractVersionId), "item");
     }
 
     private static NormalizationIdentity normalizationIdentity() {
         return new NormalizationIdentity(
-                observationIdentity(),
+                observationIdentity("snap-1"),
                 NormalizationRuleVersion.unassigned(),
                 ConversionRuleVersion.unassigned());
     }

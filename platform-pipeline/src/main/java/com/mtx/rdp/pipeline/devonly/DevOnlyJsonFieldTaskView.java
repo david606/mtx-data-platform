@@ -18,11 +18,16 @@ public record DevOnlyJsonFieldTaskView(
         Optional<String> normalizationResult,
         Optional<String> rejectionReason,
         Optional<String> failureReason,
-        boolean devOnlyPassthroughValue) {
+        boolean devOnlyPassthroughValue,
+        String snapshotId,
+        String snapshotRevision) {
 
     public DevOnlyJsonFieldTaskView {
         if (taskId == null || taskId.isBlank() || status == null) {
             throw new IllegalArgumentException("任务查询结果不完整");
+        }
+        if (snapshotId == null || snapshotId.isBlank() || snapshotRevision == null || snapshotRevision.isBlank()) {
+            throw new IllegalArgumentException("任务查询结果缺少已固定快照版本");
         }
         extractionStatus = extractionStatus == null ? Optional.empty() : extractionStatus;
         presence = presence == null ? Optional.empty() : presence;

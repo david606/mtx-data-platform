@@ -18,8 +18,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * 独立的 DEV_ONLY 本地演示运行器。
  * <pre>
  * 1. 未接入 DevOnlyExecWorker，也不领取 MySQL 中的执行任务。
- * 2. 提交只保存请求和当时固定的测试快照。领取后才解析契约版本并调用 DevOnlyJsonFieldPass。
- * 3. 状态只按 ExecTaskStatus 从 PENDING 到 RUNNING，再从 RUNNING 到成功或失败。
+ * 2. 快照注册、发布和读取只存在于这一个运行环境，不是持久化配置中心。
+ * 3. 任务提交只选择已发布快照的 snapshotId，并复制当时的快照版本。执行不再读取注册表。
  * 4. 契约版本不能唯一解析时结果是 CONTRACT_VERSION_UNRESOLVED，不提取，也不写成 UNMAPPED。
  * 5. 字段 UNMAPPED、映射 CONFLICT、非法 JSON、非标量和观察 Conflict 都是任务成功后的处理结果。
  * 6. 同一个运行环境共用一个进程内登记器。它不跨进程，重启后也不能恢复。登记没有事务回滚。
@@ -30,6 +30,8 @@ public final class DevOnlyJsonFieldRuntime {
     private final DevOnlyJsonFieldExecutor executor;
 
     private final InMemoryIdentityRegistry registry = new InMemoryIdentityRegistry();
+
+    private final ConcurrentHashMap<String, DevOnlyFixedSnapshot> snapshots = new ConcurrentHashMap<>();
 
     private final ConcurrentHashMap<String, Slot> tasks = new ConcurrentHashMap<>();
 
@@ -47,24 +49,67 @@ public final class DevOnlyJsonFieldRuntime {
     }
 
     /**
-     * 保存一条待领取任务。此时不解析 JSON，也不登记。
+     * 注册一份测试快照。已有 snapshotId 不能覆盖。保存的状态是已注册。
      */
-    public synchronized SubmitResult submit(DevOnlyJsonFieldRequest request, DevOnlyFixedSnapshot snapshot) {
-        if (request == null) {
+    public synchronized SnapshotRegisterResult registerSnapshot(DevOnlyFixedSnapshot snapshot) {
+        if (snapshot == null) {
+            throw new IllegalArgumentException("DEV_ONLY 快照不能为空");
+        }
+        if (snapshots.containsKey(snapshot.snapshotId())) {
+            return new SnapshotRegisterResult.Rejected("相同 snapshotId 不能覆盖已有快照");
+        }
+        DevOnlyFixedSnapshot registered = snapshot.asRegistered();
+        snapshots.put(registered.snapshotId(), registered);
+        return new SnapshotRegisterResult.Registered(registered.snapshotId(), registered.snapshotRevision());
+    }
+
+    /**
+     * 发布已注册快照。发布不改内容，也不改版本标识。
+     */
+    public synchronized SnapshotPublishResult publishSnapshot(String snapshotId) {
+        DevOnlyFixedSnapshot current = snapshots.get(snapshotId);
+        if (current == null) {
+            return new SnapshotPublishResult.Rejected("快照不存在");
+        }
+        if (current.status() == DevOnlySnapshotStatus.PUBLISHED) {
+            return new SnapshotPublishResult.Published(current.snapshotId(), current.snapshotRevision());
+        }
+        DevOnlyFixedSnapshot published = current.asPublished();
+        snapshots.put(published.snapshotId(), published);
+        return new SnapshotPublishResult.Published(published.snapshotId(), published.snapshotRevision());
+    }
+
+    /**
+     * 读取当前运行环境中的快照副本。没有该快照时为空。
+     */
+    public synchronized Optional<DevOnlyFixedSnapshot> findSnapshot(String snapshotId) {
+        DevOnlyFixedSnapshot found = snapshots.get(snapshotId);
+        if (found == null) {
+            return Optional.empty();
+        }
+        return Optional.of(found.copy());
+    }
+
+    /**
+     * 选择一份已发布快照并保存任务。此时不解析 JSON，也不登记。
+     */
+    public synchronized SubmitResult submit(DevOnlyJsonTaskSubmission submission) {
+        if (submission == null) {
             throw new IllegalArgumentException("DEV_ONLY 任务不能为空");
         }
-        if (snapshot == null) {
-            return new SubmitResult.Rejected("缺少已固定快照");
-        }
-        if (!request.devOnly()) {
+        if (!submission.devOnly()) {
             return new SubmitResult.Rejected("只允许 DEV_ONLY 请求");
         }
-        if (tasks.containsKey(request.taskId())) {
+        DevOnlyFixedSnapshot published = snapshots.get(submission.snapshotId());
+        if (published == null || published.status() != DevOnlySnapshotStatus.PUBLISHED) {
+            return new SubmitResult.Rejected("只能选择已发布快照");
+        }
+        if (tasks.containsKey(submission.taskId())) {
             return new SubmitResult.Rejected("任务已存在");
         }
-        tasks.put(request.taskId(), new Slot(request, snapshot));
-        pending.add(request.taskId());
-        return new SubmitResult.Accepted(request.taskId());
+        tasks.put(submission.taskId(), new Slot(submission, published.copy()));
+        pending.add(submission.taskId());
+        return new SubmitResult.Accepted(submission.taskId());
     }
 
     /**
@@ -87,7 +132,7 @@ public final class DevOnlyJsonFieldRuntime {
     }
 
     /**
-     * 执行已经领取的任务。未领取不能执行。
+     * 执行已经领取的任务。只使用提交时复制的快照，不回读注册表。
      */
     public synchronized DevOnlyJsonFieldTaskView execute(String taskId, String workerId) {
         Slot slot = required(taskId);
@@ -111,14 +156,14 @@ public final class DevOnlyJsonFieldRuntime {
             }
             DevOnlyJsonFieldRequest resolvedRequest = new DevOnlyJsonFieldRequest(
                     true,
-                    slot.request.rawPayload(),
-                    slot.request.rawPayloadRef(),
+                    slot.submission.rawPayload(),
+                    slot.submission.rawPayloadRef(),
                     slot.snapshot.snapshotId(),
                     InternalContractVersionId.of(unique.contractVersionId()),
-                    slot.request.fieldPath(),
-                    slot.request.mappings(),
-                    slot.request.taskId(),
-                    slot.request.observedAt());
+                    slot.submission.fieldPath(),
+                    slot.snapshot.fieldMappings(),
+                    slot.submission.taskId(),
+                    slot.submission.observedAt());
             slot.outcome = executor.execute(resolvedRequest, registry);
             if (!slot.status.canMoveTo(ExecTaskStatus.SUCCEEDED)) {
                 throw new IllegalStateException("任务状态不能完成");
@@ -186,7 +231,7 @@ public final class DevOnlyJsonFieldRuntime {
             rejection = Optional.of(rejected.reason());
         }
         return new DevOnlyJsonFieldTaskView(
-                slot.request.taskId(),
+                slot.submission.taskId(),
                 slot.status,
                 extraction,
                 presence,
@@ -195,7 +240,9 @@ public final class DevOnlyJsonFieldRuntime {
                 normalization,
                 rejection,
                 Optional.ofNullable(slot.failureReason),
-                passthrough);
+                passthrough,
+                slot.snapshot.snapshotId(),
+                slot.snapshot.snapshotRevision());
     }
 
     private static String resultName(ObservationRegisterResult result) {
@@ -208,7 +255,7 @@ public final class DevOnlyJsonFieldRuntime {
 
     private static final class Slot {
 
-        private final DevOnlyJsonFieldRequest request;
+        private final DevOnlyJsonTaskSubmission submission;
 
         private final DevOnlyFixedSnapshot snapshot;
 
@@ -222,9 +269,35 @@ public final class DevOnlyJsonFieldRuntime {
 
         private String failureReason;
 
-        private Slot(DevOnlyJsonFieldRequest request, DevOnlyFixedSnapshot snapshot) {
-            this.request = request;
+        private Slot(DevOnlyJsonTaskSubmission submission, DevOnlyFixedSnapshot snapshot) {
+            this.submission = submission;
             this.snapshot = snapshot;
+        }
+    }
+
+    /**
+     * 快照注册结果。
+     */
+    public sealed interface SnapshotRegisterResult
+            permits SnapshotRegisterResult.Registered, SnapshotRegisterResult.Rejected {
+
+        record Registered(String snapshotId, String snapshotRevision) implements SnapshotRegisterResult {
+        }
+
+        record Rejected(String reason) implements SnapshotRegisterResult {
+        }
+    }
+
+    /**
+     * 快照发布结果。
+     */
+    public sealed interface SnapshotPublishResult
+            permits SnapshotPublishResult.Published, SnapshotPublishResult.Rejected {
+
+        record Published(String snapshotId, String snapshotRevision) implements SnapshotPublishResult {
+        }
+
+        record Rejected(String reason) implements SnapshotPublishResult {
         }
     }
 

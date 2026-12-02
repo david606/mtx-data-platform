@@ -12,8 +12,8 @@ import java.util.List;
  * 1. rawPayload 是原始报文字节，解析不得改写它。
  * 2. 执行状态由映射匹配产生，请求里不接收 MAPPED 声明。
  * 3. 本类型不是生产链路。
- * 4. snapshotId 和 contractVersionId 在直接调用字段处理时只是请求上的值。
- *    独立运行器会先用固定快照做唯一解析，再用解析结果替换它们。
+ * 4. 任务提交不使用本类型。运行器先固定已发布快照并解析出唯一契约版本，
+ *    再用该副本中的字段映射组装本请求。直接调用字段处理时，映射和契约版本由调用方给出。
  * </pre>
  */
 public record DevOnlyJsonFieldRequest(
