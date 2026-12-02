@@ -1,20 +1,22 @@
 # MTX Data Platform V2 Cursor Token 消耗优化专项方案
 
-- 状态：方案定稿，待架构师评审。本轮只新增本文件。未改 Java、测试、POM、`AGENTS.md`、`.cursor/rules/`、`.gitignore`、`.cursorignore` 或 ADR。
-- HEAD：`6bcf7b061123194d224d5772725aadd00e634d28`（`docs(rules): 收口 Cursor 规则并取消提交与时序图的始终加载`，2026-12-02 17:28 +0800）。
+- 状态：方案待架构师最终批准。本次只修订提交状态、L0 来源和测试命令说明。未改 Java、测试、POM、`AGENTS.md`、`.cursor/rules/`、`.gitignore`、`.cursorignore` 或 ADR。
+- 方案编制基线 HEAD：`6bcf7b061123194d224d5772725aadd00e634d28`（`docs(rules): 收口 Cursor 规则并取消提交与时序图的始终加载`，2026-12-02 17:28 +0800）。编制当时，P0-2、P1 和本文件还在工作区，未进入该 HEAD。
+- 方案与调查报告提交：`c9345cad996eb729b4c53e23caf233f7973041a9`（`docs(investigation): 记录 Cursor Token 优化检索、工作流审计和待评审方案`，2026-12-02 22:07 +0800）。该提交同时收入 P0-2 报告、P1 报告和本文件。下文的当前 HEAD 指这一提交。本次来源修订尚未提交。
 - 日期：2026-12-02。
 
 ## 0. 材料核实
 
-| 材料 | 当前 HEAD | 工作区 |
-| --- | --- | --- |
-| [只读审计](cursor-token-optimization-audit.md) | 已跟踪 | 与 HEAD 一致 |
-| [P0-1 规则收口报告](cursor-token-optimization-p0-1-report.md) | 已跟踪 | 与 HEAD 一致 |
-| [P0-2 检索范围调查](cursor-token-optimization-p0-2-report.md) | 未提交 | 存在，本方案引用工作区文本 |
-| [P1 工作流程审计](cursor-token-optimization-p1-report.md) | 未提交 | 存在，本方案引用工作区文本 |
-| `.cursor/rules/` 九个文件 | 已跟踪，即 P0-1 收口后的文本 | 与 HEAD 一致 |
-| `AGENTS.md` | 已跟踪，24387 字节 | 与 HEAD 一致 |
-| 《MTX Data Platform V2｜Cursor Token 消耗优化专项方案》 | 不存在 | 仓库、工作区检索没有同名文件 |
+| 材料 | 在 `c9345ca` 中 |
+| --- | --- |
+| [只读审计](cursor-token-optimization-audit.md) | 已在更早提交中，并包含于当前 HEAD |
+| [P0-1 规则收口报告](cursor-token-optimization-p0-1-report.md) | 已在 `6bcf7b0`，并包含于当前 HEAD |
+| [P0-2 检索范围调查](cursor-token-optimization-p0-2-report.md) | 已由 `c9345ca` 提交 |
+| [P1 工作流程审计](cursor-token-optimization-p1-report.md) | 已由 `c9345ca` 提交 |
+| 本文件 | 已由 `c9345ca` 提交。编制时相对 `6bcf7b0` 未跟踪；该描述只属于编制基线，不是当前 HEAD |
+| `.cursor/rules/` 九个文件 | 与 `6bcf7b0` 的规则收口一致，并包含于当前 HEAD |
+| `AGENTS.md` | 已跟踪，24387 字节 |
+| 《MTX Data Platform V2｜Cursor Token 消耗优化专项方案》 | 仓库中没有另一份同名原文。本文件是按评审意见写成的方案 |
 
 同名专项方案不得用其他文档冒充。本轮任务第二节的九项修订要求，是本次定稿必须执行的评审意见。
 
@@ -137,13 +139,28 @@ Cached Prompt 的 422 次调用：平均 119046，中位数 119136，最大值 2
 L0 只保留必须每轮看见的红线，并用指针代替原文：
 
 - 十模块、不得增加第十一模块、不恢复 `rdp-common` 与 `rdp-server`。
-- Core 不依赖 Spring、Kafka、JDBC、MyBatis、Quartz、Redis 或 Doris 客户端。Pipeline 不依赖 Connector、Transform、Quality、Writer 的实现，也不引用 Quartz 或 DolphinScheduler API。
-- Worker 负责装配。Admin 与 Worker 互不依赖。
-- 版本以 ADR-0001、ADR-0005 和根 POM 为准。类路径以模块 POM 和工程状态为准。
+- Core 不依赖 Spring、Kafka、JDBC、MyBatis、Quartz 或 Redis 的具体实现。Pipeline 不依赖 Connector、Transform、Quality、Writer 的实现，也不依赖 Quartz 或 DolphinScheduler。
+- Worker 负责执行能力装配。Admin 与 Worker 互不依赖。
+- JDK 与 Spring Boot 版本以 ADR-0001 和根 POM 为准。MySQL 与 Doris 的服务器版本以 ADR-0005 为准。类路径以各模块 POM 为准。
 - Redis、Flyway 未决策。未确认的表结构、DDL 和正式写入不得写成已定稿。
 - 不提交凭据。不自动 commit 或 push。冲突时停下并报告两边原文。
 
-L0 不挂载 ADR 原文，不复制 `AGENTS.md`，也不复制工程状态快照。当前 `00`、`01`、`05` 仍是 Cursor 每轮注入的规则正文。它们可以暂时承担 L0 的一部分，但还不是一份单独的摘要。把规则再收成 L0，是后续单独授权的文本改动，不在本轮实施。
+L0 是红线索引，不是 ADR 之外的事实来源。摘要与下表冲突时，以下表指向的 ADR 或 POM 原文为准。当前 `00`、`01`、`05` 仍是 Cursor 每轮注入的规则正文。它们可以暂时承担 L0 的一部分，但还不是一份单独的摘要。把规则再收成 L0，是后续单独授权的文本改动，不在本轮实施。
+
+来源核对于当前 HEAD `c9345ca`。只读 ADR、架构文档和 POM，未改这些文件。
+
+| L0 事实 | 权威来源 | 核对结果 |
+| --- | --- | --- |
+| 唯一十模块；根 POM 只聚合这十个；`rdp-common` 与 `rdp-server` 不进入聚合；不增加第 11 个模块 | [ADR-0002](../decisions/0002-v2-module-architecture.md)「决策内容」「决策约束」。根 `pom.xml` 的 `<modules>` 与该名单一致 | 已核对 |
+| Core 不依赖 Spring、Kafka、JDBC、MyBatis、Quartz 或 Redis 的具体实现 | ADR-0002「决策约束」该句。`platform-core/pom.xml` 的 `bannedDependencies` 排除对应坐标，并额外排除 `com.mysql`、`org.flywaydb`、`org.apache.doris` | ADR 原句已核对。POM 排除是当前构建约束 |
+| Core 不依赖 Doris 客户端 | ADR-0002「决策约束」的禁令列表没有 Doris。同文「技术基线」写 Doris「客户端和驱动未锁定，骨架不引入」，这是当时的骨架状态句。`platform-core/pom.xml` 排除 `org.apache.doris` | 待核实。不能把 POM 排除或 `AGENTS.md` 中的 Doris 句子写成 ADR-0002 已经与 Spring、Kafka 并列写出的禁令 |
+| Pipeline 不依赖 Connector、Transform、Quality、Writer 的实现，也不依赖 Quartz 或 DolphinScheduler | ADR-0002「决策约束」。后果节写调度 API 不得进入 Pipeline、Connector、Transform、Writer。`platform-pipeline/pom.xml` 只依赖 `platform-common` 与 `platform-core`。[scheduling.md](../architecture/scheduling.md) 复述该边界，并写明当前没有调度实现 | 已核对 |
+| Worker 负责执行能力装配 | ADR-0002「决策约束」这一句 | 已核对。`scheduling.md` 关于 Worker 装配数据库实现的段落写明不是已接受 ADR，不写入 L0 |
+| Admin 与 Worker 独立部署，互不依赖 | ADR-0002「决策约束」与依赖矩阵。`app-admin/pom.xml` 不依赖 `app-worker`。`app-worker/pom.xml` 不依赖 `app-admin` | 已核对 |
+| JDK 25、Spring Boot 3.5.16 | ADR-0001「结论」。根 `pom.xml` 的 `java.version`、`maven.compiler.release`、`spring-boot.version` 同为这些值。Enforcer 要求 `[25,26)` | 已核对 |
+| MySQL 8.0.46 与 Doris 4.0.7 是服务器版本 | ADR-0005「决策」。该文范围不含驱动、连接池、DDL 或工程接入 | 已核对 |
+| 类路径以模块 POM 为准 | 根 POM 与各模块 `dependencies`。ADR-0005「版本确定与工程接入」仍写「根 POM 目前没有 MySQL 驱动或 Doris 客户端」。当前 `app-worker/pom.xml` 声明 `mysql-connector-j` | 待核实。L0 不选择哪一句作为当前类路径事实，也不改 ADR。发现任务碰到驱动时，打开该模块 POM |
+| Redis、Flyway 未决策，不得默认引入 | ADR-0002「尚未决策或明确不在本阶段接入」 | 已核对 |
 
 ### 4.2 L1 任务快照
 
@@ -276,6 +293,20 @@ Cursor 会话没有「读完后删除原文」的仓库级开关。因此：
 
 `package` 和没有 `clean` 的 `verify` 不进入默认分级。P1 里它们几乎没有被使用。需要检查打包产物时单独说明。
 
+命令是否适用，以当前 HEAD 的反应器和 Surefire 配置为准。本轮只读 POM，未改配置，也未执行这些命令。
+
+| 条件 | 仓库事实 |
+| --- | --- |
+| 反应器 | 根 `pom.xml` 聚合十个模块。`platform-connector` 依赖 `platform-common` 与 `platform-core`，测试依赖是 `junit-jupiter` |
+| Surefire | 插件版本 3.5.4，在根 `pluginManagement` 和根 `plugins` 中声明。`app-admin` 与 `app-worker` 只额外设置 `reuseForks` 和 Nacos 日志路径。三处都没有 `failIfNoSpecifiedTests` |
+| Failsafe | 根 POM 没有 `maven-failsafe-plugin`。`./mvnw -B clean verify` 不会另开一套 Failsafe 集成测试 |
+| 定向测试 | `./mvnw -B -pl <module> -Dtest=<TestClass> test` 只构建列出的模块。该模块对其他反应器模块的依赖从本地仓库解析。依赖的 SNAPSHOT 尚未安装时，这条命令不能单独构成一次完整构建 |
+| 模块测试 | `./mvnw -B -pl <module> -am test` 会构建并测试该模块及其反应器依赖。`./mvnw -B -pl platform-connector -am test` 因此包含 `platform-common`、`platform-core` 和 `platform-connector`，与当前依赖一致。它不包含 `app-worker` |
+| 跨模块测试 | `./mvnw -B -pl <module-a>,<module-b> -am test` 构建所点模块及其依赖的并集，并在这些模块上运行测试 |
+| 多模块共用 `-Dtest` | `-pl` 或 `-am` 带入的每个模块都会收到同一个测试选择。某个模块没有匹配测试时，仓库 POM 没有关闭失败。历史命令在这种情况下显式加上 `-Dsurefire.failIfNoSpecifiedTests=false`。插件默认值不在本仓库源码里，本轮不把它写成已经核对的默认行为。需要跳过无匹配模块时，把该参数写在当次命令上 |
+
+定向测试若必须同时编译反应器依赖，使用 `./mvnw -B -pl <module> -am test -Dtest=<TestClass> -Dsurefire.failIfNoSpecifiedTests=false`。`-am` 与 `-Dtest` 同时出现时，没有匹配测试的上游模块依赖这条显式参数。这不降低交付前一次 `./mvnw -B clean verify`。
+
 失败后的顺序：
 
 1. 记录命令、模块、失败测试名和断言。不把同一条全量命令立刻再跑一遍。
@@ -351,7 +382,7 @@ sequenceDiagram
 
 - 授权范围内的改动完成，架构师审查 diff。
 - 没有突破 Core、Pipeline、模块数量和依赖方向。
-- 定向测试、`./mvnw -B -pl platform-connector -am test`、以及一次 `./mvnw -B clean verify` 已执行，结果如实记录。
+- 定向测试、`./mvnw -B -pl platform-connector -am test`、以及一次 `./mvnw -B clean verify` 已执行，结果如实记录。`-am` 会同时测试 `platform-common` 和 `platform-core`。若定向测试使用 `-Dtest` 且只匹配 Connector 的测试类，命令需按第 8 节加上 `-Dsurefire.failIfNoSpecifiedTests=false`。
 - 第 9.4 节的字段齐全。
 - 读取越界时，有路径、原因和 L1 更新。没有这些说明的全仓库搜索视为流程未遵守。
 
@@ -411,8 +442,8 @@ Token 下降不是通过条件。Token 下降而测试未跑或边界被突破�
 
 | 阶段 | 内容 | 本轮状态 |
 | --- | --- | --- |
-| 调查 | P0 审计、P0-1 规则收口、P0-2 检索、P1 工作流 | P0-1 与审计已在 HEAD。P0-2、P1 仍是未跟踪报告 |
-| 定稿 | 本文件 | 待评审 |
+| 调查 | P0 审计、P0-1 规则收口、P0-2 检索、P1 工作流 | 审计与 P0-1 在 `6bcf7b0` 之前或之中。P0-2 与 P1 已由 `c9345ca` 提交 |
+| 定稿 | 本文件 | 文本已由 `c9345ca` 提交。本次来源与命令修订待批准，批准前不进入实施 |
 | 规则与 L0 | 若评审要求把 `00`、`01`、`05` 收成更短的 L0，并处理协作规范第 2 节与第 4 节的张力 | 未授权，不在本轮 |
 | 任务模板 | 把 L1 字段和会话交接写进任务输入 | 未授权。在此之前，试点任务消息手工带上这些字段 |
 | Connector 试点 | 第 9 节 | 等架构师指定一个具体、可验收的 Connector 单元后再开新会话 |
@@ -429,8 +460,8 @@ Token 下降不是通过条件。Token 下降而测试未跑或边界被突破�
 5. Connector 试点的具体代码或文档单元由谁指定。本方案只规定边界和验收，不选择业务改动。
 6. 用量 CSV 继续只留在本机。面板百分比由谁在试点前后记录。
 7. 在没有新的「Glob 开始返回 `target/` 或日志」证据之前，是否同意继续不创建 `.cursorignore`。
-8. P0-2 与 P1 两份未跟踪报告是否与本定稿一起进入后续审查，或先分别提交。本轮不提交。
+8. L0 中 Doris 客户端禁令，以及 ADR-0005「根 POM 目前没有 MySQL 驱动」与 `app-worker/pom.xml` 已声明 `mysql-connector-j` 的并存，是否维持「待核实、不改 ADR」。
 
 ## 14. 停止
 
-等待架构师评审第 13 节。未连接数据库，未执行 `./mvnw -B clean verify`，未 commit，未 push。
+等待架构师最终批准专项方案。调查报告和上一版方案已在 `c9345ca`。本次修订只改本文件，尚未提交。未连接数据库，未执行 `./mvnw -B clean verify`，未 push。
