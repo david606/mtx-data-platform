@@ -375,6 +375,55 @@ class DevOnlyJsonTaskStoreTest {
     }
 
     @Test
+    void beginFailureClosesConnectionWithoutSqlOrCommit() {
+        Script script = new Script();
+        script.failDisableAutoCommit = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult result = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+
+        DevOnlyJsonSubmitResult.DefiniteFailure failure = assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, result);
+        assertEquals("未能开始本次提交事务", failure.reason());
+        assertFalse(failure.connectionReusable());
+        assertEquals(1, script.calls.stream().filter("close"::equals).count());
+        assertEquals(0, script.sql.size());
+        assertEquals(0, script.commits);
+        assertEquals(0, script.calls.stream().filter("setAutoCommit:true"::equals).count());
+    }
+
+    @Test
+    void readAutoCommitFailureClosesConnection() {
+        Script script = new Script();
+        script.failReadAutoCommit = true;
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        DevOnlyJsonSubmitResult result = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+
+        DevOnlyJsonSubmitResult.DefiniteFailure failure = assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, result);
+        assertEquals("连接不可用", failure.reason());
+        assertFalse(failure.connectionReusable());
+        assertEquals(1, script.calls.stream().filter("close"::equals).count());
+        assertEquals(0, script.sql.size());
+        assertEquals(0, script.commits);
+    }
+
+    @Test
+    void closeFailureKeepsConnectionUnusableWithoutRetryingClose() {
+        Script script = new Script();
+        script.closeFailure = new SQLException("close failed");
+        DevOnlyJsonTaskStore store = new DevOnlyJsonTaskStore(connection(script));
+
+        store.discardConnection();
+        store.discardConnection();
+
+        assertEquals(1, script.calls.stream().filter("close"::equals).count());
+        DevOnlyJsonSubmitResult again = store.submit(draft("task-1"), publishedSnapshot(), MOMENT);
+        assertInstanceOf(DevOnlyJsonSubmitResult.DefiniteFailure.class, again);
+        assertEquals(0, script.sql.size());
+        assertEquals(0, script.commits);
+    }
+
+    @Test
     void discardExecutionRollbackFailureSkipsAutoCommit() {
         Script script = runningScript("worker-1");
         script.rollbackFailure = new SQLException("rollback failed");
@@ -446,9 +495,17 @@ class DevOnlyJsonTaskStoreTest {
                 return objectCall(proxy, method.getName(), args);
             }
             return switch (method.getName()) {
-                case "getAutoCommit" -> script.autoCommit;
+                case "getAutoCommit" -> {
+                    if (script.failReadAutoCommit) {
+                        throw new SQLException("getAutoCommit failed");
+                    }
+                    yield script.autoCommit;
+                }
                 case "setAutoCommit" -> {
                     script.calls.add("setAutoCommit:" + args[0]);
+                    if (script.failDisableAutoCommit && Boolean.FALSE.equals(args[0])) {
+                        throw new SQLException("setAutoCommit false failed");
+                    }
                     if (script.setAutoCommitFailure != null && Boolean.TRUE.equals(args[0])) {
                         throw script.setAutoCommitFailure;
                     }
@@ -474,6 +531,9 @@ class DevOnlyJsonTaskStoreTest {
                 case "prepareStatement" -> statement(script, (String) args[0]);
                 case "close" -> {
                     script.calls.add("close");
+                    if (script.closeFailure != null) {
+                        throw script.closeFailure;
+                    }
                     script.closed = true;
                     yield null;
                 }
@@ -673,6 +733,9 @@ class DevOnlyJsonTaskStoreTest {
         private SQLException commitFailure;
         private SQLException rollbackFailure;
         private SQLException setAutoCommitFailure;
+        private SQLException closeFailure;
+        private boolean failDisableAutoCommit;
+        private boolean failReadAutoCommit;
         private boolean duplicateOnTaskInsert;
         private boolean duplicateOnContractInsert;
         private boolean duplicateOnMappingInsert;

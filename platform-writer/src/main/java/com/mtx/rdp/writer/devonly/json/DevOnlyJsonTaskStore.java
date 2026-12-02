@@ -32,6 +32,10 @@ public final class DevOnlyJsonTaskStore {
 
     private boolean closed;
 
+    /** close() 已调用过一次。无论成功或抛错，都不再重复调用。 */
+    private boolean closeAttempted;
+
+    /** close() 正常返回。抛错时保持 false，不把尝试当成已确认关闭。 */
     private boolean connectionPhysicallyClosed;
 
     private boolean executeTransactionOpen;
@@ -70,6 +74,9 @@ public final class DevOnlyJsonTaskStore {
             return new DevOnlyJsonSubmitResult.DefiniteFailure("执行事务未结束", connectionReusable());
         }
         if (!readyAutoCommit()) {
+            if (closed) {
+                return new DevOnlyJsonSubmitResult.DefiniteFailure("连接不可用", false);
+            }
             return new DevOnlyJsonSubmitResult.DefiniteFailure("连接已有未提交事务，本次提交不接管", true);
         }
         if (!begin()) {
@@ -112,6 +119,9 @@ public final class DevOnlyJsonTaskStore {
             return new DevOnlyJsonClaimResult.DefiniteFailure("执行事务未结束", connectionReusable());
         }
         if (!readyAutoCommit()) {
+            if (closed) {
+                return new DevOnlyJsonClaimResult.DefiniteFailure("连接不可用", false);
+            }
             return new DevOnlyJsonClaimResult.DefiniteFailure("连接已有未提交事务，本次领取不接管", true);
         }
         if (!begin()) {
@@ -147,6 +157,9 @@ public final class DevOnlyJsonTaskStore {
             return new DevOnlyJsonLockResult.DefiniteFailure("执行事务已经开启", connectionReusable());
         }
         if (!readyAutoCommit()) {
+            if (closed) {
+                return new DevOnlyJsonLockResult.DefiniteFailure("连接不可用", false);
+            }
             return new DevOnlyJsonLockResult.DefiniteFailure("连接已有未提交事务，本次锁定不接管", true);
         }
         if (!begin()) {
@@ -203,6 +216,9 @@ public final class DevOnlyJsonTaskStore {
             return new DevOnlyJsonFailResult.DefiniteFailure("执行事务仍未结束", connectionReusable());
         }
         if (!readyAutoCommit()) {
+            if (closed) {
+                return new DevOnlyJsonFailResult.DefiniteFailure("连接不可用", false);
+            }
             return new DevOnlyJsonFailResult.DefiniteFailure("连接已有未提交事务，失败记录不接管", true);
         }
         if (!begin()) {
@@ -244,7 +260,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     public void discardExecutionTransaction() {
-        if (!executeTransactionOpen || connectionPhysicallyClosed) {
+        if (!executeTransactionOpen || closeAttempted) {
             return;
         }
         if (!rollbackOrAbandon()) {
@@ -256,10 +272,10 @@ public final class DevOnlyJsonTaskStore {
     }
 
     public void discardConnection() {
-        if (!connectionPhysicallyClosed && executeTransactionOpen) {
+        if (!closeAttempted && executeTransactionOpen) {
             if (rollbackOrAbandon()) {
                 executeTransactionOpen = false;
-                if (!connectionPhysicallyClosed) {
+                if (!closeAttempted) {
                     restoreAutoCommitAfterSuccessfulRollback();
                 }
             } else {
@@ -511,10 +527,13 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private Boolean readAutoCommit() {
+        if (closed || closeAttempted) {
+            return null;
+        }
         try {
             return connection.getAutoCommit();
         } catch (SQLException exception) {
-            closed = true;
+            abandonConnection();
             return null;
         }
     }
@@ -524,13 +543,13 @@ public final class DevOnlyJsonTaskStore {
             connection.setAutoCommit(false);
             return true;
         } catch (SQLException exception) {
-            closed = true;
+            abandonConnection();
             return false;
         }
     }
 
     private boolean connectionReusable() {
-        return readAutoCommit() != null && !closed && !connectionPhysicallyClosed;
+        return !closed && !closeAttempted && readAutoCommit() != null;
     }
 
     private DevOnlyJsonSubmitResult finishSubmit(DevOnlyJsonSubmitResult result) {
@@ -633,7 +652,7 @@ public final class DevOnlyJsonTaskStore {
     }
 
     private boolean restoreAutoCommitAfterSuccessfulRollback() {
-        if (closed || connectionPhysicallyClosed) {
+        if (closed || closeAttempted || connectionPhysicallyClosed) {
             return false;
         }
         try {
@@ -660,18 +679,27 @@ public final class DevOnlyJsonTaskStore {
         return detail;
     }
 
-    private void releaseConnectionPhysically() {
+    private void abandonConnection() {
         closed = true;
         executeTransactionOpen = false;
-        if (connectionPhysicallyClosed) {
+        attemptCloseOnce();
+    }
+
+    private void releaseConnectionPhysically() {
+        abandonConnection();
+    }
+
+    private void attemptCloseOnce() {
+        if (closeAttempted) {
             return;
         }
+        closeAttempted = true;
         try {
             connection.close();
+            connectionPhysicallyClosed = true;
         } catch (SQLException exception) {
-            closed = true;
+            connectionPhysicallyClosed = false;
         }
-        connectionPhysicallyClosed = true;
     }
 
     private static boolean duplicate(SQLException exception) {
