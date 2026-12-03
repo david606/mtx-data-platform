@@ -2,7 +2,7 @@
 
 - 日期：2026-12-03
 - 基线：`18a675c7625df09cab6df1a837959eb6d0912351`，分支 `main`
-- 性质：逻辑职责说明。待架构审查。不是 ADR，不是新的 Accepted 决策，不是物理模型，不授权 DDL。
+- 性质：逻辑职责说明。架构审查已通过，记录见 [B06-B-04-R](B06-B-04-R-track-a-field-fact-standardization-logical-model-review-record.md)。不是 ADR，不是新的 Accepted 决策，不是物理模型，不授权 DDL。
 - 范围依据：[B06-B-03-D](B06-B-03-D-mysql-runtime-database-design-scope-decision-record.md) 第 4、8 节。身份依据是 [P2-01 提案](../development/Stage-C-P2-01-正式标准化结果模型设计提案.md) 第 4、19 节，以及 [R4](../development/Stage-C-P2-01-R4-最终架构确认评审报告.md) 第 1、5 节。
 - 本说明不修改上述原文，不新增 Repository，不连接数据库。
 
@@ -16,7 +16,7 @@
 - FieldFact（字段事实）
 - Standardization Registration（标准化登记）
 
-目标是把 P2-01 已经接受的身份、状态、基数和事务分开写在一处，供后续审查。它不发明身份规则。
+目标是把 P2-01 已经接受的身份、状态、基数和事务分开写在一处。它不发明身份规则。
 
 这是逻辑职责和关系。逻辑关系不是物理外键。逻辑身份不是数据库唯一索引。逻辑对象不是一张独立数据库表。本说明不写字段类型、长度、索引、隔离级别或 SQL。
 
@@ -304,6 +304,6 @@ flowchart TD
 
 ## 12. 审查边界
 
-- 本说明等待架构审查。审查通过之前，它不是新的 Accepted 决策。
-- 通过审查也不等于物理模型或 DDL 授权。H1–H4 仍要单独关闭。
+- 架构审查已通过。记录见 [B06-B-04-R](B06-B-04-R-track-a-field-fact-standardization-logical-model-review-record.md)。通过之后，本说明仍不是新的 Accepted 决策。
+- 通过审查不等于物理模型、DDL、正式 MySQL 事务或 Doris Writer 授权。H1–H4 仍要单独关闭。ContentDigest 继续 DEV_ONLY。ADR-0004 快照选择措辞继续待决。
 - 不进入轨道 B，不进入 B06-B-05，不连接 MySQL 或 Doris。
