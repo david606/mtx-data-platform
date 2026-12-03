@@ -21,6 +21,7 @@
 - 决策导航：[架构决策索引](development/架构决策索引.md)
 - MySQL 运行库分轨范围：[B06-B-03-D](investigation/B06-B-03-D-mysql-runtime-database-design-scope-decision-record.md)。这是设计范围批准，不是物理模型或 DDL
 - 轨道 A 逻辑模型说明：[B06-B-04](investigation/B06-B-04-track-a-field-fact-standardization-logical-model.md)。架构审查已通过，记录见 [B06-B-04-R](investigation/B06-B-04-R-track-a-field-fact-standardization-logical-model-review-record.md)。不是新的 Accepted 决策，不是物理模型或 DDL
+- 轨道 A 的 H1 技术调查：[B06-B-05](investigation/B06-B-05-track-a-mysql-transaction-concurrency-investigation.md)。只调查事务隔离、唯一约束冲突和并发控制。H1 继续 OPEN，不是隔离级别、唯一索引、锁或 DDL 的决定
 - 任务输入与报告规范：[AI 协作任务规范](development/AI协作任务规范.md)
 - 工具适配入口：[CLAUDE.md](../CLAUDE.md)；工具专属规则只作入口，不复制或覆盖通用规则
 
