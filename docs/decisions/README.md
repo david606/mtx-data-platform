@@ -10,6 +10,6 @@
 | [0004](0004-external-contract-version-resolution.md) | 外部契约版本解析与金额提取前置规则 | Accepted（已接受）。三份设计文档的解析规则已与决策正文一致。ADR 开篇仍保留接受当时「尚未修订」的句子。快照措辞差异仍待决 |
 | [0005](0005-mysql-doris-storage-baseline.md) | MySQL 与 Doris 存储基线 | 已接受。MySQL 8.0.46 与 Doris 4.0.7 是目标服务器版本。MySQL 驱动已进入 `app-worker` 的既有 DEV_ONLY/ODS 链路；正式库表和正式接入尚未批准或完成 |
 | [0006](0006-nacos-config-center.md) | Nacos 配置中心 | 已接受。配置来源和刷新边界已确定。应用接入和测试见 [Nacos 接入报告](../development/nacos-admin-worker-integration-report.md)；生产 Server 部署和正式配置仍未完成 |
-| [0007](0007-mysql-transaction-concurrency.md) | MySQL 事务并发控制与身份唯一性 | Proposed（提案中）。方案 B 作为首选候选；H1 仍 OPEN，不授权验证、DDL 或实现 |
+| [0007](0007-mysql-transaction-concurrency.md) | MySQL 事务并发控制与身份唯一性 | Accepted（已接受，2026-12-03）。接受逻辑并发控制规则；H1 验证、物理模型与实现准入仍独立开放 |
 
 跨 ADR 与阶段决策的导航见 [架构决策索引](../development/架构决策索引.md)。该索引不复制正文，也不改变任何 ADR 状态。
