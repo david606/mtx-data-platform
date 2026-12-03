@@ -25,6 +25,7 @@
 - 轨道 A 的 H1 决策准备：[B06-B-06](investigation/B06-B-06-track-a-h1-architecture-decision-preparation.md)。只比较候选并给出未批准的倾向。不关闭 H1，不是 ADR，不是物理模型或 DDL
 - 轨道 A 的 H1 架构决策审查：[B06-B-07](investigation/B06-B-07-track-a-h1-architecture-decision-review.md)。架构负责人已确认并发控制方案 B 为首选候选进入正式审查；不是 ADR Accepted，不关闭 H1，不授权验证或实现
 - 轨道 A 的 H1 验证准入审查：[B06-B-08](investigation/B06-B-08-track-a-h1-formal-decision-and-mysql-846-verification-admission.md)。定义 MySQL 8.0.46 隔离验证门槛、场景和验收证据；尚未授权数据库连接、SQL 或测试 DDL
+- 轨道 A 的 H1 验证执行申请：[B06-B-09](investigation/B06-B-09-track-a-h1-mysql-846-verification-execution-authorization.md)。把验证拆分为 P0–P6 阶段，明确环境准入、V01–V12 范围和授权项；当前 PENDING_APPROVAL，不授权任何数据库操作
 - H1 并发控制正式决策：[ADR-0007](decisions/0007-mysql-transaction-concurrency.md)。状态为 Accepted；逻辑并发控制规则已接受。MySQL 8.0.46 验证、物理模型、DDL、Batch 和正式实现仍需独立准入与授权
 - 任务输入与报告规范：[AI 协作任务规范](development/AI协作任务规范.md)
 - 工具适配入口：[CLAUDE.md](../CLAUDE.md)；工具专属规则只作入口，不复制或覆盖通用规则
