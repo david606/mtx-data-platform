@@ -20,6 +20,7 @@
 - 当前状态快照：[工程当前状态](development/工程当前状态.md)
 - 决策导航：[架构决策索引](development/架构决策索引.md)
 - MySQL 运行库分轨范围：[B06-B-03-D](investigation/B06-B-03-D-mysql-runtime-database-design-scope-decision-record.md)。这是设计范围批准，不是物理模型或 DDL
+- 轨道 A 逻辑模型说明：[B06-B-04](investigation/B06-B-04-track-a-field-fact-standardization-logical-model.md)。待架构审查，不是物理模型或 DDL
 - 任务输入与报告规范：[AI 协作任务规范](development/AI协作任务规范.md)
 - 工具适配入口：[CLAUDE.md](../CLAUDE.md)；工具专属规则只作入口，不复制或覆盖通用规则
 
