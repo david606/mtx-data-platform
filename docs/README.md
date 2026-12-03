@@ -23,6 +23,8 @@
 - 轨道 A 逻辑模型说明：[B06-B-04](investigation/B06-B-04-track-a-field-fact-standardization-logical-model.md)。架构审查已通过，记录见 [B06-B-04-R](investigation/B06-B-04-R-track-a-field-fact-standardization-logical-model-review-record.md)。不是新的 Accepted 决策，不是物理模型或 DDL
 - 轨道 A 的 H1 技术调查：[B06-B-05](investigation/B06-B-05-track-a-mysql-transaction-concurrency-investigation.md)。只调查事务隔离、唯一约束冲突和并发控制。H1 继续 OPEN，不是隔离级别、唯一索引、锁或 DDL 的决定
 - 轨道 A 的 H1 决策准备：[B06-B-06](investigation/B06-B-06-track-a-h1-architecture-decision-preparation.md)。只比较候选并给出未批准的倾向。不关闭 H1，不是 ADR，不是物理模型或 DDL
+- 轨道 A 的 H1 架构决策审查：[B06-B-07](investigation/B06-B-07-track-a-h1-architecture-decision-review.md)。架构负责人已确认并发控制方案 B 为首选候选进入正式审查；不是 ADR Accepted，不关闭 H1，不授权验证或实现
+- 轨道 A 的 H1 验证准入审查：[B06-B-08](investigation/B06-B-08-track-a-h1-formal-decision-and-mysql-846-verification-admission.md)。定义 MySQL 8.0.46 隔离验证门槛、场景和验收证据；尚未授权数据库连接、SQL 或测试 DDL
 - 任务输入与报告规范：[AI 协作任务规范](development/AI协作任务规范.md)
 - 工具适配入口：[CLAUDE.md](../CLAUDE.md)；工具专属规则只作入口，不复制或覆盖通用规则
 
